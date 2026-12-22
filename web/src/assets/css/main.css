@@ -1,0 +1,549 @@
+@import './base.css';
+@import './base.dark.css';
+@import './shorts.css';
+@import './dashboard.css';
+@import './code-highlight.less';
+
+:root {
+  --header-height: 45px;
+  --min-width: 450px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  position: relative;
+  font-weight: normal;
+}
+
+body {
+  display: flow-root;
+  min-height: 100vh;
+  color: var(--gray-900);
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(1200px 720px at 86% -12%, var(--hero-glow-1), transparent 62%),
+    radial-gradient(900px 620px at -8% 108%, var(--hero-glow-2), transparent 64%);
+  background-attachment: fixed;
+  line-height: 1.6;
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Noto Sans SC', 'Roboto', 'HarmonyOS Sans SC', 'Segoe UI',
+    'Helvetica Neue', Arial, sans-serif;
+  font-size: 15px;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--main-500) 28%, transparent);
+  color: var(--gray-10000);
+}
+
+:focus-visible {
+  outline: 2px solid var(--main-500);
+  outline-offset: 2px;
+}
+
+/* layout */
+
+.layout-container {
+  width: 100%;
+
+  h2 {
+    margin: 20px 0 10px 0;
+  }
+}
+
+.lucide-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.lucide-icon-btn svg {
+  flex-shrink: 0;
+}
+
+.lucide-menu-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 22px;
+  line-height: 1;
+}
+
+.lucide-menu-item svg {
+  flex-shrink: 0;
+}
+
+.lucide-menu-item > span {
+  line-height: 20px;
+}
+
+.ant-btn.lucide-icon-btn,
+.lucide-icon-btn.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ant-btn .ant-btn-icon,
+.ant-btn .anticon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.card-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  border-radius: 4px;
+}
+
+.card-tag.tag-purple,
+.card-tag.tag-cyan {
+  background: var(--color-accent-50);
+  color: var(--color-accent-700);
+}
+
+.card-tag.tag-blue {
+  background: var(--color-info-50);
+  color: var(--color-info-700);
+}
+
+.card-tag.tag-red,
+.card-tag.tag-orange {
+  background: var(--color-error-50);
+  color: var(--color-error-700);
+}
+
+.card-tag.tag-green {
+  background: var(--color-success-50);
+  color: var(--color-success-700);
+}
+
+.card-tag.tag-gold {
+  background: var(--color-warning-50);
+  color: var(--color-warning-900);
+}
+
+.config-dropdown-overlay .config-dropdown-panel {
+  min-width: 188px;
+  max-width: min(260px, calc(100vw - 24px));
+  padding: 4px;
+  background: var(--gray-0);
+  border: 1px solid var(--gray-100);
+  border-radius: 8px;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.08),
+    0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+.config-dropdown-overlay .config-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  padding: 6px 8px;
+  margin: 3px 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+
+  &:first-child {
+    margin-top: 0;
+  }
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.config-dropdown-overlay .config-dropdown-item:hover,
+.config-dropdown-overlay .config-dropdown-item.selected {
+  background: var(--gray-50);
+}
+
+.config-dropdown-overlay .config-dropdown-item.disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.config-dropdown-overlay .config-dropdown-item.action-item {
+  color: var(--gray-800);
+}
+
+.config-dropdown-overlay .config-dropdown-actions {
+  display: flex;
+}
+
+.config-dropdown-overlay .config-dropdown-actions .config-dropdown-item {
+  flex: 1;
+  width: auto;
+  margin: 0;
+}
+
+.config-dropdown-overlay .config-dropdown-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--gray-800);
+}
+
+.config-dropdown-overlay .config-dropdown-item-icon,
+.config-dropdown-overlay .config-dropdown-item-icon-image,
+.config-dropdown-overlay .config-dropdown-item-icon-empty {
+  flex-shrink: 0;
+}
+
+.config-dropdown-overlay .config-dropdown-item-icon {
+  color: var(--gray-700);
+}
+
+.config-dropdown-overlay .config-dropdown-item-icon-image,
+.config-dropdown-overlay .config-dropdown-item-icon-empty {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+}
+
+.config-dropdown-overlay .config-dropdown-item-icon-image {
+  object-fit: cover;
+}
+
+.config-dropdown-overlay .config-dropdown-item-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--gray-600);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.config-dropdown-overlay .config-dropdown-item-check {
+  flex-shrink: 0;
+  color: var(--main-600);
+}
+
+.config-dropdown-overlay .config-dropdown-hint {
+  padding: 6px 8px;
+  color: var(--gray-500);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.config-dropdown-overlay .config-dropdown-divider {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--gray-100);
+}
+
+/* ==========================================================================
+   科技感主题全局层：统一 Ant Design 控件与工作区底色
+   ========================================================================== */
+
+#app-router-view {
+  background-color: var(--bg-canvas);
+  background-image:
+    radial-gradient(1000px 600px at 100% 0%, var(--hero-glow-1), transparent 60%),
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size:
+    auto,
+    44px 44px,
+    44px 44px;
+  background-attachment: fixed;
+}
+
+#app-router-view .workspace-shell,
+#app-router-view .agent-manage-view,
+#app-router-view .database-container,
+#app-router-view .dashboard-container {
+  background-color: transparent;
+}
+
+/* 按钮 */
+.ant-btn {
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.ant-btn.ant-btn-primary:not(:disabled) {
+  background: var(--gradient-primary);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--main-500) 26%, transparent);
+}
+
+.ant-btn.ant-btn-primary:not(:disabled):hover,
+.ant-btn.ant-btn-primary:not(:disabled):focus-visible {
+  background: var(--gradient-primary-hover);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow:
+    0 6px 24px color-mix(in srgb, var(--main-500) 34%, transparent),
+    var(--glow-soft);
+}
+
+.ant-btn.ant-btn-default:not(:disabled) {
+  background: var(--bg-surface-translucent);
+  border-color: var(--border-subtle);
+  color: var(--gray-800);
+}
+
+.ant-btn.ant-btn-default:not(:disabled):hover,
+.ant-btn.ant-btn-default:not(:disabled):focus-visible {
+  border-color: var(--border-glow);
+  color: var(--main-600);
+  background: color-mix(in srgb, var(--main-500) 8%, var(--bg-surface));
+  box-shadow: var(--glow-soft);
+}
+
+.ant-btn-text:not(:disabled):hover,
+.ant-btn-link:not(:disabled):hover {
+  color: var(--main-500);
+}
+
+/* 输入与选择控件 */
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-input-number,
+.ant-input-number-affix-wrapper,
+.ant-select-selector,
+.ant-picker,
+textarea.ant-input {
+  background-color: var(--input-bg);
+  border-color: var(--border-subtle);
+  color: var(--gray-1000);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.ant-input-affix-wrapper > .ant-input,
+.ant-input-number-input,
+.ant-select-selection-search-input {
+  background: transparent;
+  color: var(--gray-1000);
+}
+
+.ant-input:hover,
+.ant-input-affix-wrapper:hover,
+.ant-input-number:hover,
+.ant-select-selector:hover,
+.ant-picker:hover {
+  border-color: var(--border-strong);
+}
+
+.ant-input:focus,
+.ant-input-affix-wrapper-focused,
+.ant-input-affix-wrapper:focus-within,
+.ant-input-number-focused,
+.ant-select-focused .ant-select-selector,
+.ant-picker-focused {
+  border-color: var(--border-glow);
+  box-shadow: var(--focus-ring);
+}
+
+.ant-input::placeholder,
+.ant-input-number-input::placeholder,
+.ant-select-selection-placeholder {
+  color: var(--gray-500);
+}
+
+.ant-form-item-label > label {
+  color: var(--gray-700);
+}
+
+.ant-form-item-explain-error {
+  color: var(--color-error-700);
+}
+
+/* 卡片与通用容器 */
+:where(.ant-card) {
+  background: var(--bg-surface);
+  border-color: var(--border-subtle);
+  border-radius: 12px;
+}
+
+:where(.ant-card) .ant-card-head {
+  border-bottom-color: var(--border-subtle);
+}
+
+.ant-divider {
+  border-color: var(--border-subtle);
+}
+
+/* 弹窗、抽屉与浮层 */
+.ant-modal .ant-modal-content {
+  background: var(--bg-panel-gradient);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  box-shadow: var(--shadow-panel);
+}
+
+.ant-modal .ant-modal-mask,
+.ant-drawer .ant-drawer-mask {
+  background: color-mix(in srgb, #020617 52%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.ant-modal .ant-modal-header,
+.ant-modal .ant-modal-footer {
+  background: transparent;
+  border-color: var(--border-subtle);
+}
+
+.ant-modal .ant-modal-title {
+  color: var(--gray-1000);
+  font-weight: 600;
+}
+
+.ant-modal .ant-modal-close {
+  color: var(--gray-500);
+}
+
+.ant-modal .ant-modal-close:hover {
+  color: var(--main-500);
+  background: color-mix(in srgb, var(--main-500) 10%, transparent);
+}
+
+.ant-drawer .ant-drawer-content {
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.ant-drawer .ant-drawer-header {
+  background: transparent;
+  border-bottom-color: var(--border-subtle);
+}
+
+.ant-dropdown .ant-dropdown-menu,
+.ant-select-dropdown,
+.ant-picker-dropdown .ant-picker-panel-container,
+.ant-popover .ant-popover-inner,
+.ant-notification-notice,
+.ant-message-notice-content {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-panel);
+  color: var(--gray-800);
+}
+
+.ant-dropdown .ant-dropdown-menu-item:hover,
+.ant-select-dropdown .ant-select-item-option-active,
+.ant-select-dropdown .ant-select-item-option-selected {
+  background: color-mix(in srgb, var(--main-500) 10%, transparent);
+}
+
+.ant-tooltip .ant-tooltip-inner {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--gray-800);
+  box-shadow: var(--shadow-panel);
+}
+
+.ant-tooltip .ant-tooltip-arrow::before {
+  background: var(--bg-elevated);
+}
+
+/* 表格 */
+.ant-table-wrapper .ant-table {
+  background: transparent;
+  color: var(--gray-1000);
+}
+
+.ant-table-wrapper .ant-table-thead > tr > th {
+  background: var(--gray-25);
+  border-bottom-color: var(--border-subtle);
+  color: var(--gray-600);
+}
+
+.ant-table-wrapper .ant-table-tbody > tr > td {
+  border-bottom-color: var(--border-subtle);
+}
+
+.ant-table-wrapper .ant-table-tbody > tr:hover > td {
+  background: color-mix(in srgb, var(--main-500) 6%, transparent);
+}
+
+/* Tabs / Segmented / 开关 / 复选 */
+.ant-tabs .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--main-600);
+}
+
+.ant-tabs .ant-tabs-ink-bar {
+  background: var(--gradient-primary);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--main-500) 45%, transparent);
+}
+
+.ant-segmented {
+  background: var(--gray-50);
+  border: 1px solid var(--border-subtle);
+}
+
+.ant-segmented .ant-segmented-item-selected {
+  background: var(--bg-surface);
+  color: var(--main-600);
+  box-shadow: 0 2px 8px var(--shadow-1);
+}
+
+.ant-switch.ant-switch-checked {
+  background: var(--gradient-primary);
+}
+
+.ant-checkbox-checked .ant-checkbox-inner {
+  background-color: var(--main-500);
+  border-color: var(--main-500);
+}
+
+/* 悬浮提示、标签与状态 */
+.ant-tag {
+  border-radius: 6px;
+}
+
+.card-tag {
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 6px;
+}
+
+/* 响应式与可访问性 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

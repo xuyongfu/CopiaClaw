@@ -1,0 +1,37 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="badge-bg" x1="10" y1="8" x2="118" y2="120" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#12233D"/>
+      <stop offset="0.58" stop-color="#0B1628"/>
+      <stop offset="1" stop-color="#1D1240"/>
+    </linearGradient>
+    <linearGradient id="badge-ring" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#22D3EE"/>
+      <stop offset="0.5" stop-color="#3B82F6"/>
+      <stop offset="1" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="cap-top" x1="24" y1="28" x2="104" y2="70" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E0FBFF"/>
+      <stop offset="0.48" stop-color="#67E8F9"/>
+      <stop offset="1" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="cap-base" x1="36" y1="58" x2="92" y2="100" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0EA5E9"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="tassel" x1="100" y1="48" x2="108" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FDE68A"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="30" fill="url(#badge-bg)"/>
+  <rect x="6" y="6" width="116" height="116" rx="30" stroke="url(#badge-ring)" stroke-width="3"/>
+  <circle cx="64" cy="48" r="34" fill="#22D3EE" fill-opacity="0.12"/>
+  <path d="M34 54.5L64 67.5L94 54.5V80C94 88.8 80.6 96 64 96C47.4 96 34 88.8 34 80V54.5Z" fill="url(#cap-base)" stroke="#67E8F9" stroke-opacity="0.55" stroke-width="1.5"/>
+  <path d="M64 26L108 46L64 66L20 46L64 26Z" fill="url(#cap-top)"/>
+  <path d="M64 26L108 46L64 66V58.5L96.5 45.5L64 34V26Z" fill="#FFFFFF" fill-opacity="0.18"/>
+  <path d="M52 86.5C56.2 89.2 60.1 90.6 64 90.6C67.9 90.6 71.8 89.2 76 86.5" stroke="#A5F3FC" stroke-opacity="0.55" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M102 48V76" stroke="url(#tassel)" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="102" cy="80" r="5" fill="#FBBF24"/>
+  <path d="M96.5 84H107.5L105.5 96L102 98.5L98.5 96L96.5 84Z" fill="url(#tassel)"/>
+</svg>

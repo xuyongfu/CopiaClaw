@@ -1,0 +1,251 @@
+/* CopiaClaw 主题：浅色模式 — QwenPaw 风格暖白奶油底 + 单一品牌橙强调 */
+:root {
+  /* Primary：品牌橙 #FF7F16 */
+  --main-1000: #3b1a00;
+  --main-900: #5a2600;
+  --main-800: #7a3300;
+  --main-700: #a84300;
+  --main-600: #d95a00;
+  --main-500: #ff7f16;
+  --main-400: #ff9d4d;
+  --main-300: #ffb875;
+  --main-200: #ffd2a8;
+  --main-100: #ffe4cc;
+  --main-50: #fff2e6;
+  --main-40: #fff5ed;
+  --main-30: #fff8f2;
+  --main-20: #fffaf6;
+  --main-10: #fffcf9;
+  --main-5: #fffefc;
+  --main-1: #ffffff;
+  --main-0: #ffffff;
+
+  /* 保留原有的 main 变量 */
+  --main-color: var(--main-700);
+  --main-bright: #ff7f16;
+
+  /* 辅助色：暖金琥珀，用于渐变和少量能量高亮 */
+  --second-1000: #2b1a00;
+  --second-900: #4a2d00;
+  --second-800: #6b4100;
+  --second-700: #8a5500;
+  --second-600: #b36b00;
+  --second-500: #d48806;
+  --second-400: #f0a020;
+  --second-300: #f5b84d;
+  --second-200: #fad58a;
+  --second-100: #fbe7b8;
+  --second-50: #fffbe6;
+  --second-40: #fff9ed;
+  --second-30: #fffcf5;
+  --second-20: #fffdf9;
+  --second-10: #fffefb;
+  --second-5: #fffeff;
+  --second-1: #ffffff;
+  --second-0: #ffffff;
+
+  --second-color: var(--second-600);
+
+  /* 中性色：暖白、奶油色与暖灰 */
+  --gray-10000: #141413;
+  --gray-2000: #1f1e1c;
+  --gray-1000: #2f2e2c;
+  --gray-900: #44423f;
+  --gray-800: #5c5a56;
+  --gray-700: #74716c;
+  --gray-600: #8b8781;
+  --gray-500: #a19d96;
+  --gray-400: #bbb6ae;
+  --gray-300: #d8d4cf;
+  --gray-200: #eae8e7;
+  --gray-150: #f0eeeb;
+  --gray-100: #f4f2ef;
+  --gray-50: #faf9f7;
+  --gray-25: #fbfaf8;
+  --gray-10: #fcfbf9;
+  --gray-0: #ffffff;
+
+  /* Standard Color System - 标准5档色阶系统 */
+  --color-primary-50: var(--main-50); /* 主色调-最浅 */
+  --color-primary-100: var(--main-200); /* 主色调-浅 */
+  --color-primary-500: var(--main-500); /* 主色调-标准 */
+  --color-primary-700: var(--main-700); /* 主色调-深 */
+  --color-primary-900: var(--main-900); /* 主色调-最深 */
+
+  --color-secondary-10: var(--gray-10); /* 次要色-最浅 */
+  --color-secondary-50: var(--gray-50); /* 次要色-最浅 */
+  --color-secondary-100: var(--gray-100); /* 次要色-浅 */
+  --color-secondary-500: var(--gray-700); /* 次要色-标准 */
+  --color-secondary-700: var(--gray-800); /* 次要色-深 */
+  --color-secondary-900: var(--gray-900); /* 次要色-最深 */
+
+  --color-success-10: #fafff2; /* 成功色-极浅 */
+  --color-success-50: #f6ffed; /* 成功色-最浅 */
+  --color-success-100: #b7eb8f; /* 成功色-浅 */
+  --color-success-500: #52c41a; /* 成功色-标准 */
+  --color-success-700: #389e0d; /* 成功色-深 */
+  --color-success-900: #135200; /* 成功色-最深 */
+
+  --color-error-10: #fffaf9; /* 错误色-极浅 */
+  --color-error-50: #fff2f0; /* 错误色-最浅 */
+  --color-error-100: #ffccc7; /* 错误色-浅 */
+  --color-error-500: #ff4d4f; /* 错误色-标准 */
+  --color-error-700: #cf1322; /* 错误色-深 */
+  --color-error-900: #820014; /* 错误色-最深 */
+
+  --color-warning-10: #fffef5; /* 警告色-极浅 */
+  --color-warning-50: #fffbe6; /* 警告色-最浅 */
+  --color-warning-100: #ffe58f; /* 警告色-浅 */
+  --color-warning-500: #faad14; /* 警告色-标准 */
+  --color-warning-700: #d48806; /* 警告色-深 */
+  --color-warning-900: #ad6800; /* 警告色-最深 */
+
+  --color-info-10: #f7fbff; /* 信息色-极浅 */
+  --color-info-50: #f0f6ff; /* 信息色-最浅 */
+  --color-info-100: #bae0ff; /* 信息色-浅 */
+  --color-info-500: #1677ff; /* 信息色-标准 */
+  --color-info-700: #1668dc; /* 信息色-深 */
+  --color-info-900: #0958d9; /* 信息色-最深 */
+
+  --color-accent-10: #fffaf5; /* 强调色-极浅 */
+  --color-accent-50: #fff3ea; /* 强调色-最浅 */
+  --color-accent-100: #ffd8bd; /* 强调色-浅 */
+  --color-accent-500: #f97316; /* 强调色-标准 */
+  --color-accent-700: #c2410c; /* 强调色-深 */
+  --color-accent-900: #7c2d12; /* 强调色-最深 */
+
+  /* Chart Palette - 图表调色板 */
+  --chart-palette-1: #ff7f16;
+  --chart-palette-2: #52c41a;
+  --chart-palette-3: #faad14;
+  --chart-palette-4: #ff4d4f;
+  --chart-palette-5: #722ed1;
+  --chart-palette-6: #1677ff;
+  --chart-palette-7: #fa8c16;
+  --chart-palette-8: #13c2c2;
+  --chart-palette-9: #eb2f96;
+  --chart-palette-10: #8c8c8c;
+
+  --bg-sider: #f9f8f4;
+
+  --light-98: rgba(255, 255, 255, 0.98);
+  --light-95: rgba(255, 255, 255, 0.95);
+  --light-90: rgba(255, 255, 255, 0.9);
+  --light-85: rgba(255, 255, 255, 0.85);
+  --light-80: rgba(255, 255, 255, 0.8);
+  --light-75: rgba(255, 255, 255, 0.75);
+  --light-70: rgba(255, 255, 255, 0.7);
+  --light-65: rgba(255, 255, 255, 0.65);
+  --light-60: rgba(255, 255, 255, 0.6);
+  --light-50: rgba(255, 255, 255, 0.5);
+  --light-25: rgba(255, 255, 255, 0.25);
+  --light-10: rgba(255, 255, 255, 0.1);
+  --light-5: rgba(255, 255, 255, 0.05);
+  --light-0: rgba(255, 255, 255, 0);
+
+  --dark-98: rgba(0, 0, 0, 0.98);
+  --dark-95: rgba(0, 0, 0, 0.95);
+  --dark-90: rgba(0, 0, 0, 0.9);
+  --dark-85: rgba(0, 0, 0, 0.85);
+  --dark-80: rgba(0, 0, 0, 0.8);
+  --dark-75: rgba(0, 0, 0, 0.75);
+  --dark-70: rgba(0, 0, 0, 0.7);
+  --dark-65: rgba(0, 0, 0, 0.65);
+  --dark-60: rgba(0, 0, 0, 0.6);
+  --dark-50: rgba(0, 0, 0, 0.5);
+  --dark-25: rgba(0, 0, 0, 0.25);
+  --dark-10: rgba(0, 0, 0, 0.1);
+  --dark-5: rgba(0, 0, 0, 0.05);
+  --dark-0: rgba(0, 0, 0, 0);
+
+  /* Shadow System - 阴影系统 */
+  --shadow-0: rgba(35, 25, 12, 0.03);
+  --shadow-1: rgba(35, 25, 12, 0.06);
+  --shadow-2: rgba(35, 25, 12, 0.1);
+  --shadow-3: rgba(35, 25, 12, 0.15);
+  --shadow-4: rgba(35, 25, 12, 0.2);
+  --shadow-5: rgba(35, 25, 12, 0.28);
+
+  /* 主题语义 token：所有新增样式优先复用这些变量 */
+  --bg-canvas: #f9f8f4;
+  --bg-surface: #ffffff;
+  --bg-surface-translucent: rgba(255, 255, 255, 0.88);
+  --bg-elevated: #ffffff;
+  --bg-panel-gradient: linear-gradient(145deg, rgba(255, 255, 255, 0.99), rgba(250, 249, 247, 0.96));
+  --border-subtle: #f0eeeb;
+  --border-strong: #d8d4cf;
+  --border-glow: rgba(255, 127, 22, 0.5);
+  --text-primary: var(--gray-1000);
+  --text-secondary: rgba(20, 20, 19, 0.58);
+  --text-muted: rgba(20, 20, 19, 0.45);
+  --glow-primary: 0 0 0 1px rgba(255, 127, 22, 0.14), 0 10px 30px rgba(255, 127, 22, 0.12);
+  --glow-soft: 0 0 24px rgba(255, 127, 22, 0.1);
+  --shadow-panel: 0 2px 6px rgba(35, 25, 12, 0.04), 0 20px 56px rgba(35, 25, 12, 0.1);
+  --gradient-primary: linear-gradient(135deg, #ff9d4d 0%, #ff7f16 48%, #e96f0b 100%);
+  --gradient-primary-hover: linear-gradient(135deg, #ffb36b 0%, #ff9d4d 48%, #ff7f16 100%);
+  --gradient-hero: linear-gradient(115deg, #f9f8f4 0%, #fff4e8 34%, #fff8f0 58%, #f9f8f4 100%);
+  --hero-glow-1: rgba(255, 127, 22, 0.12);
+  --hero-glow-2: rgba(255, 157, 77, 0.1);
+  --hero-glow-3: rgba(255, 214, 102, 0.1);
+  --grid-line: rgba(255, 127, 22, 0.06);
+  --panel-highlight: rgba(255, 127, 22, 0.1);
+  --tech-accent: #faad14;
+  --input-bg: rgba(255, 255, 255, 0.92);
+  --focus-ring: 0 0 0 3px rgba(255, 127, 22, 0.18);
+  --scrollbar-track: rgba(234, 232, 231, 0.65);
+  --scrollbar-thumb: #d8d4cf;
+  --scrollbar-thumb-hover: var(--main-400);
+
+  --min-width: 400px;
+
+  /* Page Padding - 响应式页面内边距 */
+  --page-padding: 24px;
+
+  /* Ant Design 兼容变量 */
+  --color-bg-container: var(--bg-surface);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-text: rgba(20, 20, 19, 0.88);
+  --color-text-secondary: rgba(20, 20, 19, 0.58);
+  --color-text-tertiary: rgba(20, 20, 19, 0.45);
+  --color-trans-light: var(--light-85);
+  --color-trans-dark: var(--dark-85);
+}
+
+:root {
+  --scrollbar-width: 5px;
+}
+
+/* 全局滚动条样式 */
+::-webkit-scrollbar {
+  width: var(--scrollbar-width);
+  height: var(--scrollbar-width);
+}
+
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+  border-radius: calc(var(--scrollbar-width) / 2);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: calc(var(--scrollbar-width) / 2);
+  transition: background 0.2s ease;
+  cursor: pointer;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+/* Firefox 滚动条样式 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Page Padding 响应式断点 */
+@media (max-width: 767px) {
+  :root {
+    --page-padding: 16px;
+  }
+}

@@ -1,0 +1,206 @@
+/* 深色模式：深空蓝黑 + 电光青 + 星云紫 */
+:root.dark {
+  --main-1000: #ecfeff;
+  --main-900: #cffafe;
+  --main-800: #a5f3fc;
+  --main-700: #67e8f9;
+  --main-600: #22d3ee;
+  --main-500: #06b6d4;
+  --main-400: #0891b2;
+  --main-300: #0e7490;
+  --main-200: #155e75;
+  --main-100: #164e63;
+  --main-50: #083344;
+  --main-40: #072c3d;
+  --main-30: #052334;
+  --main-20: #041b2b;
+  --main-10: #031421;
+  --main-5: #020e19;
+  --main-1: #01070f;
+  --main-0: #050a14;
+
+  /* 保留原有的 main 变量 */
+  --main-color: #22d3ee;
+  --main-bright: #67e8f9;
+
+  /* 辅助色：星云紫，深色模式反转刻度，与 --main-* 对齐 */
+  --second-1000: #f5f3ff;
+  --second-900: #ede9fe;
+  --second-800: #ddd6fe;
+  --second-700: #c4b5fd;
+  --second-600: #a78bfa;
+  --second-500: #8b5cf6;
+  --second-400: #7c3aed;
+  --second-300: #6d28d9;
+  --second-200: #5b21b6;
+  --second-100: #4c1d95;
+  --second-50: #2e1065;
+  --second-40: #1e0b45;
+  --second-30: #170a36;
+  --second-20: #120826;
+  --second-10: #0d061c;
+  --second-5: #090414;
+  --second-1: #05020b;
+  --second-0: #020106;
+
+  --second-color: var(--second-500);
+
+  --gray-10000: #f8fbff;
+  --gray-2000: #eef5ff;
+  --gray-1000: #e6f1ff;
+  --gray-900: #d6e4f7;
+  --gray-800: #bdd0e8;
+  --gray-700: #9fb6d2;
+  --gray-600: #8197b4;
+  --gray-500: #647b98;
+  --gray-400: #4d6480;
+  --gray-300: #3a4f68;
+  --gray-200: #283b52;
+  --gray-150: #1c2d43;
+  --gray-100: #15243a;
+  --gray-50: #0f1b2e;
+  --gray-25: #0b1524;
+  --gray-10: #08111e;
+  --gray-0: #0a1320;
+
+  --color-success-10: #04140f; /* 成功色-极深 */
+  --color-success-50: #052e22; /* 成功色-最深 */
+  --color-success-100: #064e3b; /* 成功色-深 */
+  --color-success-500: #34d399; /* 成功色-标准 */
+  --color-success-700: #6ee7b7; /* 成功色-浅 */
+  --color-success-900: #a7f3d0; /* 成功色-最浅 */
+
+  --color-error-10: #1a0810; /* 错误色-极深 */
+  --color-error-50: #3b0a1c; /* 错误色-最深 */
+  --color-error-100: #6b122c; /* 错误色-深 */
+  --color-error-500: #fb7185; /* 错误色-标准 */
+  --color-error-700: #fda4af; /* 错误色-浅 */
+  --color-error-900: #fecdd3; /* 错误色-最浅 */
+
+  --color-warning-10: #1a1205; /* 警告色-极深 */
+  --color-warning-50: #3a2506; /* 警告色-最深 */
+  --color-warning-100: #5c3b09; /* 警告色-深 */
+  --color-warning-500: #fbbf24; /* 警告色-标准 */
+  --color-warning-700: #fcd34d; /* 警告色-浅 */
+  --color-warning-900: #fde68a; /* 警告色-最浅 */
+
+  --color-info-10: #061223; /* 信息色-极深 */
+  --color-info-50: #0a2244; /* 信息色-最深 */
+  --color-info-100: #0e3766; /* 信息色-深 */
+  --color-info-500: #38bdf8; /* 信息色-标准 */
+  --color-info-700: #7dd3fc; /* 信息色-浅 */
+  --color-info-900: #bae6fd; /* 信息色-最浅 */
+
+  --color-accent-10: #120821; /* 强调色-极深 */
+  --color-accent-50: #2a1053; /* 强调色-最深 */
+  --color-accent-100: #40188a; /* 强调色-深 */
+  --color-accent-500: #a78bfa; /* 强调色-标准 */
+  --color-accent-700: #c4b5fd; /* 强调色-浅 */
+  --color-accent-900: #ddd6fe; /* 强调色-最浅 */
+
+  --chart-palette-1: #22d3ee;
+  --chart-palette-2: #34d399;
+  --chart-palette-3: #fbbf24;
+  --chart-palette-4: #fb7185;
+  --chart-palette-5: #a78bfa;
+  --chart-palette-6: #38bdf8;
+  --chart-palette-7: #fb923c;
+  --chart-palette-8: #2dd4bf;
+  --chart-palette-9: #e879f9;
+  --chart-palette-10: #94a3b8;
+
+  --bg-sider: #070f1d;
+  --color-text: #f8fbff;
+
+  --dark-98: rgba(255, 255, 255, 0.98);
+  --dark-95: rgba(255, 255, 255, 0.95);
+  --dark-90: rgba(255, 255, 255, 0.9);
+  --dark-85: rgba(255, 255, 255, 0.85);
+  --dark-80: rgba(255, 255, 255, 0.8);
+  --dark-75: rgba(255, 255, 255, 0.75);
+  --dark-70: rgba(255, 255, 255, 0.7);
+  --dark-65: rgba(255, 255, 255, 0.65);
+  --dark-60: rgba(255, 255, 255, 0.6);
+  --dark-50: rgba(255, 255, 255, 0.5);
+  --dark-25: rgba(255, 255, 255, 0.25);
+  --dark-10: rgba(255, 255, 255, 0.1);
+  --dark-5: rgba(255, 255, 255, 0.05);
+  --dark-0: rgba(255, 255, 255, 0);
+
+  --light-98: rgba(0, 0, 0, 0.98);
+  --light-95: rgba(0, 0, 0, 0.95);
+  --light-90: rgba(0, 0, 0, 0.9);
+  --light-85: rgba(0, 0, 0, 0.85);
+  --light-80: rgba(0, 0, 0, 0.8);
+  --light-75: rgba(0, 0, 0, 0.75);
+  --light-70: rgba(0, 0, 0, 0.7);
+  --light-65: rgba(0, 0, 0, 0.65);
+  --light-60: rgba(0, 0, 0, 0.6);
+  --light-50: rgba(0, 0, 0, 0.5);
+  --light-25: rgba(0, 0, 0, 0.25);
+  --light-10: rgba(0, 0, 0, 0.1);
+  --light-5: rgba(0, 0, 0, 0.05);
+  --light-0: rgba(0, 0, 0, 0);
+
+  /* Ant Design 兼容变量 - 深色模式 */
+  --color-bg-container: var(--bg-surface);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-text: var(--gray-1000);
+  --color-text-secondary: rgba(230, 241, 255, 0.68);
+  --color-text-tertiary: rgba(230, 241, 255, 0.46);
+
+  /* Shadow System - 深色模式阴影系统 */
+  --shadow-0: rgba(0, 0, 0, 0.18);
+  --shadow-1: rgba(0, 0, 0, 0.28);
+  --shadow-2: rgba(0, 0, 0, 0.36);
+  --shadow-3: rgba(0, 0, 0, 0.44);
+  --shadow-4: rgba(0, 0, 0, 0.52);
+  --shadow-5: rgba(0, 0, 0, 0.62);
+
+  /* 科技感语义 token：所有新增样式优先复用这些变量 */
+  --bg-canvas: #050a14;
+  --bg-surface: #0c1626;
+  --bg-surface-translucent: rgba(12, 22, 38, 0.82);
+  --bg-elevated: #112036;
+  --bg-panel-gradient: linear-gradient(145deg, rgba(16, 30, 52, 0.94), rgba(8, 17, 30, 0.9));
+  --border-subtle: rgba(96, 165, 250, 0.16);
+  --border-strong: rgba(34, 211, 238, 0.32);
+  --border-glow: rgba(34, 211, 238, 0.55);
+  --text-primary: #e6f1ff;
+  --text-secondary: var(--gray-600);
+  --text-muted: var(--gray-500);
+  --glow-primary: 0 0 0 1px rgba(34, 211, 238, 0.18), 0 0 32px rgba(34, 211, 238, 0.15);
+  --glow-soft: 0 0 28px rgba(34, 211, 238, 0.1);
+  --shadow-panel: 0 22px 60px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(96, 165, 250, 0.08);
+  --gradient-primary: linear-gradient(135deg, #0891b2 0%, #2563eb 50%, #7c3aed 100%);
+  --gradient-primary-hover: linear-gradient(135deg, #22d3ee 0%, #3b82f6 50%, #a78bfa 100%);
+  --gradient-hero: linear-gradient(115deg, #071221 0%, #0b1830 35%, #14102b 55%, #071827 100%);
+  --hero-glow-1: rgba(34, 211, 238, 0.18);
+  --hero-glow-2: rgba(139, 92, 246, 0.16);
+  --hero-glow-3: rgba(251, 191, 36, 0.08);
+  --grid-line: rgba(96, 165, 250, 0.06);
+  --panel-highlight: rgba(34, 211, 238, 0.1);
+  --tech-accent: #fbbf24;
+  --input-bg: rgba(10, 20, 36, 0.72);
+  --focus-ring: 0 0 0 3px rgba(34, 211, 238, 0.18);
+  --scrollbar-track: rgba(21, 36, 58, 0.65);
+  --scrollbar-thumb: #2a4566;
+  --scrollbar-thumb-hover: var(--main-500);
+
+  --color-trans-light: rgba(5, 14, 26, 0.85);
+  --color-trans-dark: rgba(230, 241, 255, 0.85);
+}
+
+:root.dark .markmap {
+  --markmap-max-width: 9999px;
+  --markmap-a-color: var(--main-500);
+  --markmap-a-hover-color: var(--main-600);
+  --markmap-code-bg: var(--gray-50);
+  --markmap-code-color: var(--gray-700);
+  --markmap-highlight-bg: var(--color-warning-50);
+  --markmap-table-border: 1px solid currentColor;
+  --markmap-font: 300 16px / 20px sans-serif;
+  --markmap-circle-open-bg: var(--main-0);
+  --markmap-text-color: var(--gray-700);
+  --markmap-highlight-node-bg: var(--color-error-50);
+}
