@@ -1,0 +1,1260 @@
+"""聊天服务 Langfuse 流式链路单元测试：覆盖 trace 上下文构建与持久化、chat/resume 流生命周期与取消/上报时序、checkpoint 完整性、协议事件映射、沙盒惰性初始化及输出持久化错误终态。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from langchain.messages import AIMessageChunk, HumanMessage
+
+from copiaclaw.services import chat_service as svc
+from copiaclaw.services.input_message_service import build_chat_input_message
+
+
+@pytest.mark.parametrize("mode", ["chat", "resume"])
+async def test_service_consumer_cancel_closes_real_graph(monkeypatch, mode):
+    """真实图经 chat/resume 与 Worker 多层流后，消费侧取消仍关闭执行。"""
+    from contextlib import aclosing
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.config import get_stream_writer
+    from langgraph.graph import END, START, MessagesState, StateGraph
+    from langgraph.types import interrupt
+    from copiaclaw.agents.base import BaseAgent
+    from copiaclaw.services.run_worker import RunContext, _consume_stream_with_cancel
+
+    consuming, release, closed = (asyncio.Event() for _ in range(3))
+    effects, runs = [], []
+
+    async def node(state):
+        """恢复场景先建立真实中断 checkpoint，再在恢复节点中等待。"""
+        if mode == "resume":
+            interrupt("continue")
+        try:
+            get_stream_writer()({"type": "copiaclaw.context_compression", "stage": "waiting"})
+            await release.wait()
+            effects.append("late write")
+            return {"messages": []}
+        finally:
+            closed.set()
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("work", node)
+    builder.add_edge(START, "work")
+    builder.add_edge("work", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+    if mode == "resume":
+        await graph.ainvoke({"messages": ["hello"]}, {"configurable": {"thread_id": "thread-1", "uid": "user-1"}})
+    original = graph.astream_events
+
+    async def track_run(*args, **kwargs):
+        """保留变异失败时用于清理的实际图 Run。"""
+        run = await original(*args, **kwargs)
+        runs.append(run)
+        return run
+
+    monkeypatch.setattr(graph, "astream_events", track_run)
+
+    class Agent(BaseAgent):
+        """服务层使用真实 BaseAgent 流关闭协议。"""
+
+        async def get_graph(self, **kwargs):
+            """返回真实执行图。"""
+            return graph
+
+    _patch_stream_scaffolding(monkeypatch, agent=Agent(), supply_checkpoint=False)
+    kwargs = dict(
+        thread_id="thread-1",
+        meta={"request_id": "req-1"},
+        current_user=SimpleNamespace(uid="user-1"),
+        db=_FakeSession(),
+    )
+    stream = (
+        svc.stream_agent_chat(**kwargs, agent_slug="test-agent", input_message=build_chat_input_message("hello"))
+        if mode == "chat"
+        else svc.stream_agent_resume(**kwargs, resume_input="continue")
+    )
+
+    async def consume():
+        """精确在真实节点产生的事件处停止消费。"""
+        async with aclosing(_consume_stream_with_cancel(stream, RunContext("run", "owner"))) as chunks:
+            async for chunk in chunks:
+                if json.loads(chunk)["status"] == "context_compression":
+                    consuming.set()
+                    await asyncio.Event().wait()
+
+    consumer = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(consuming.wait(), 2)
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(consumer, 2)
+        assert closed.is_set(), "服务已交还 owner，但后台节点尚未关闭"
+        release.set()
+        await asyncio.sleep(0)
+        assert effects == []
+    finally:
+        release.set()
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+        for run in runs:
+            await run.abort()
+
+
+async def _fake_normalize_agent_context_config(context, **_kwargs):
+    """返回上下文字典拷贝，替代真实智能体上下文规范化。"""
+    return dict(context or {})
+
+
+async def _fake_save_messages_from_langgraph_state(
+    *,
+    state,
+    thread_id,
+    conv_repo,
+    trace_info,
+    run_id=None,
+    request_id=None,
+    worker_id=None,
+    complete_run=False,
+    interrupt_run=False,
+    interrupt_error_type=None,
+    interrupt_error_message=None,
+    token_usage=None,
+):
+    """空持久化替身：忽略入参并按是否请求完成/中断返回布尔结果。"""
+    del state, thread_id, conv_repo, trace_info
+    del run_id, request_id, worker_id, interrupt_error_type, interrupt_error_message, token_usage
+    return complete_run or interrupt_run
+
+
+async def _fake_interrupts(state, make_chunk, meta, thread_id):
+    """空异步生成器，表示无中断需要处理。"""
+    if False:
+        yield None
+    return
+
+
+@pytest.mark.parametrize("mode", ["chat", "resume"])
+async def test_missing_final_checkpoint_cannot_publish_finished(monkeypatch, mode):
+    """缺少持久状态时不能凭流已结束伪造完成。"""
+
+    class Agent:
+        """模拟缺少协议终点的执行器。"""
+
+        async def stream_messages_with_state(self, *args, **kwargs):
+            """正常耗尽，但未提供 checkpoint。"""
+            if False:
+                yield None
+
+        stream_resume_with_state = stream_messages_with_state
+
+    agent = Agent()
+    original = agent.stream_messages_with_state
+    saved = AsyncMock()
+    _patch_stream_scaffolding(monkeypatch, agent=agent, save_messages=saved)
+    monkeypatch.setattr(agent, "stream_messages_with_state", original)
+    monkeypatch.setattr(agent, "stream_resume_with_state", original)
+    monkeypatch.setattr(svc, "save_partial_message", AsyncMock())
+
+    @asynccontextmanager
+    async def error_session():
+        """异常路径也使用隔离会话，不在 unit 中启动真实连接池。"""
+        yield _FakeSession()
+
+    monkeypatch.setattr(svc.pg_manager, "get_async_session_context", error_session)
+    kwargs = dict(
+        thread_id="thread-1",
+        meta={"request_id": "req-1"},
+        current_user=SimpleNamespace(uid="user-1"),
+        db=_FakeSession(),
+    )
+    stream = (
+        svc.stream_agent_chat(**kwargs, agent_slug="test-agent", input_message=build_chat_input_message("hi"))
+        if mode == "chat"
+        else svc.stream_agent_resume(**kwargs, resume_input={})
+    )
+    chunks = [json.loads(chunk) async for chunk in stream]
+    assert chunks[-1]["status"] == "error"
+    assert "checkpoint" in json.dumps(chunks[-1], ensure_ascii=False)
+    assert all(chunk["status"] != "finished" for chunk in chunks)
+    saved.assert_not_awaited()
+
+
+def _patch_stream_scaffolding(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    agent,
+    runtime_context: dict | None = None,
+    conversation: SimpleNamespace | None = None,
+    save_messages=None,
+    build_run_context=None,
+    get_trace_info=None,
+    flush_langfuse=None,
+    supply_checkpoint=True,
+):
+    """为 chat/resume 流测试统一替换运行时解析、会话仓库、消息保存、中断、Langfuse 与 checkpoint 收尾等依赖。"""
+    resolved_conversation = conversation or SimpleNamespace(
+        id=1,
+        uid="user-1",
+        agent_id="test-agent",
+        status="active",
+        project_id="11111111-1111-4111-8111-111111111111",
+        extra_metadata={},
+    )
+    if not hasattr(resolved_conversation, "project_id"):
+        resolved_conversation.project_id = "11111111-1111-4111-8111-111111111111"
+
+    def with_checkpoint(original):
+        """为服务单测的假流提供与 BaseAgent 相同的最终 checkpoint 协议。"""
+
+        async def stream(*args, **kwargs):
+            """先耗尽测试事件，再提供测试图的状态。"""
+            async for event in original(*args, **kwargs):
+                yield event
+            context = _FakeContext()
+            context.update(kwargs.get("input_context") or {})
+            state = SimpleNamespace(values={})
+            if hasattr(agent, "get_graph"):
+                graph = await agent.get_graph(context=context)
+                state = await graph.aget_state({})
+            yield "checkpoint", state
+
+        return stream
+
+    for method in ("stream_messages_with_state", "stream_resume_with_state"):
+        if supply_checkpoint and hasattr(agent, method):
+            monkeypatch.setattr(agent, method, with_checkpoint(getattr(agent, method)))
+
+    async def fake_resolve_agent_runtime(**_kwargs):
+        """返回测试智能体、运行时配置与预置会话。"""
+        return (
+            SimpleNamespace(slug="test-agent", backend_id="ChatbotAgent"),
+            agent,
+            runtime_context or {},
+            resolved_conversation,
+        )
+
+    async def fake_resolve_workdir(**_kwargs):
+        """返回测试项目的固定 workdir 相对路径。"""
+        return "projects/11111111-1111-4111-8111-111111111111"
+
+    monkeypatch.setattr(svc, "_resolve_agent_runtime", fake_resolve_agent_runtime)
+    monkeypatch.setattr(svc, "resolve_conversation_workdir_path", fake_resolve_workdir)
+    monkeypatch.setattr(svc, "normalize_agent_context_config", _fake_normalize_agent_context_config)
+    monkeypatch.setattr(
+        _FakeConvRepo,
+        "default_attachments",
+        list((resolved_conversation.extra_metadata or {}).get("attachments", [])),
+    )
+    monkeypatch.setattr(svc, "ConversationRepository", _FakeConvRepo)
+    monkeypatch.setattr(
+        svc, "save_messages_from_langgraph_state", save_messages or _fake_save_messages_from_langgraph_state
+    )
+    monkeypatch.setattr(svc, "check_and_handle_interrupts", _fake_interrupts)
+    monkeypatch.setattr(
+        svc,
+        "_build_langfuse_run_context",
+        build_run_context or (lambda **kwargs: SimpleNamespace(callbacks=[], metadata={}, tags=[], trace_id=None)),
+    )
+    monkeypatch.setattr(svc, "get_trace_info", get_trace_info or (lambda _run_context: {}))
+    monkeypatch.setattr(svc, "flush_langfuse", flush_langfuse or (lambda: None))
+
+
+class _FakeContext:
+    """支持字段更新的上下文替身，供流式用例记录输入。"""
+    def __init__(self):
+        """初始化线程、用户标识与温度默认值。"""
+        self.thread_id = ""
+        self.uid = ""
+        self.temperature = None
+
+    def update(self, data: dict):
+        """按字段更新上下文属性。"""
+        for key, value in data.items():
+            setattr(self, key, value)
+
+
+class _FakeSession:
+    """统计事务提交与回滚次数的会话替身。"""
+    def __init__(self):
+        """初始化提交与回滚计数。"""
+        self.commit_count = 0
+        self.rollback_count = 0
+
+    async def commit(self):
+        """记录一次提交。"""
+        self.commit_count += 1
+
+    async def rollback(self):
+        """记录一次回滚。"""
+        self.rollback_count += 1
+
+
+class _FakeConvRepo:
+    """内存会话仓库替身：保存消息并返回预置会话与附件。"""
+    default_attachments: list[dict] = []
+
+    def __init__(self, _db):
+        """初始化已保存消息列表与按线程缓存的会话。"""
+        self.saved_messages: list[dict] = []
+        self.conversations: dict[str, SimpleNamespace] = {}
+
+    def _conversation(self, thread_id: str) -> SimpleNamespace:
+        """按线程获取或创建预置活动会话。"""
+        return self.conversations.setdefault(
+            thread_id,
+            SimpleNamespace(
+                id=1,
+                uid="user-1",
+                agent_id="test-agent",
+                thread_id=thread_id,
+                status="active",
+                project_id="11111111-1111-4111-8111-111111111111",
+                extra_metadata={},
+            ),
+        )
+
+    async def add_message_by_thread_id(
+        self,
+        *,
+        thread_id: str,
+        role: str,
+        content: str,
+        message_type: str = "text",
+        extra_metadata: dict | None = None,
+        image_content: str | None = None,
+        run_id: str | None = None,
+        request_id: str | None = None,
+    ):
+        """记录按线程添加的消息字段并返回消息替身。"""
+        self.saved_messages.append(
+            {
+                "thread_id": thread_id,
+                "role": role,
+                "content": content,
+                "message_type": message_type,
+                "extra_metadata": extra_metadata,
+                "image_content": image_content,
+                "run_id": run_id,
+                "request_id": request_id,
+            }
+        )
+        return SimpleNamespace(id=1)
+
+    async def get_conversation_by_thread_id(self, thread_id: str):
+        """返回指定线程的预置会话。"""
+        return self._conversation(thread_id)
+
+    async def get_attachments_by_request_id(self, conversation_id: int, request_id: str):
+        """返回空附件列表，模拟请求无专属附件。"""
+        return []
+
+    async def get_attachments(self, conversation_id: int):
+        """返回默认附件配置的浅拷贝列表。"""
+        del conversation_id
+        return [dict(item) for item in self.default_attachments]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["chat", "resume"])
+@pytest.mark.parametrize("cancel_during_flush", [False, True])
+async def test_trace_flush_yields_to_other_requests_and_is_awaited(
+    monkeypatch: pytest.MonkeyPatch, mode: str, cancel_during_flush: bool
+):
+    """受控上报阻塞期间其他请求能推进，流正常退出仍等待上报完成。"""
+    loop = asyncio.get_running_loop()
+    flush_started = asyncio.Event()
+    release_flush = threading.Event()
+    flush_finished = threading.Event()
+    statuses = []
+
+    def blocking_flush():
+        """超时只为旧实现的负控兜底；成功路径由测试主动释放。"""
+        loop.call_soon_threadsafe(flush_started.set)
+        release_flush.wait(timeout=2)
+        flush_finished.set()
+
+    class FakeAgent:
+        """使用共同装配验证普通流与恢复流的 finally。"""
+
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """发出可持久化的模型响应。"""
+            yield "messages", (AIMessageChunk(content="hello"), {"node": "llm"})
+
+        stream_resume_with_state = stream_messages_with_state
+
+        async def get_graph(self, *, context=None):
+            """提供收尾读取的已完成状态。"""
+
+            class FakeGraph:
+                """模拟 checkpoint 的独立状态结果。"""
+
+                async def aget_state(self, config):
+                    """返回空附件和文件的最终状态。"""
+                    return SimpleNamespace(values={"messages": []})
+
+            return FakeGraph()
+
+    _patch_stream_scaffolding(monkeypatch, agent=FakeAgent(), flush_langfuse=blocking_flush)
+    kwargs = {
+        "thread_id": "thread-1",
+        "meta": {"request_id": "req-1"},
+        "current_user": SimpleNamespace(uid="user-1", role="user", department_id=None),
+        "db": _FakeSession(),
+    }
+    if mode == "chat":
+        stream = svc.stream_agent_chat(
+            **kwargs, agent_slug="test-agent", input_message=build_chat_input_message("hello")
+        )
+    else:
+        stream = svc.stream_agent_resume(**kwargs, resume_input={"answer": "continue"})
+
+    async def consume():
+        """耗尽真实生成器，使 finally 在消费任务中执行。"""
+        async for chunk in stream:
+            statuses.append(json.loads(chunk)["status"])
+
+    consumer = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(flush_started.wait(), timeout=3)
+        assert not flush_finished.is_set(), "同步 flush 阻塞了无关请求的恢复调度"
+        assert not consumer.done(), "正常退出必须等待 flush，不允许 fire-and-forget"
+        assert statuses[-1] == "finished"
+        if cancel_during_flush:
+            consumer.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+    finally:
+        release_flush.set()
+        if not consumer.cancelled():
+            await asyncio.wait_for(consumer, timeout=3)
+        # 取消不能终止已执行的线程，测试必须等它真正退出再还原 monkeypatch。
+        assert await asyncio.to_thread(flush_finished.wait, 3)
+
+
+def test_main_run_discards_configured_subagent_runtime_markers() -> None:
+    """验证主运行应用上下文时会移除子智能体运行时标记与父线程标识，只保留普通上下文字段。"""
+    input_context = {
+        "parent_thread_id": "other-parent",
+        "is_subagent_runtime": True,
+        "temperature": 0.1,
+    }
+
+    svc._apply_subagent_runtime_context(input_context, {"run_type": "chat"})
+
+    assert input_context == {"temperature": 0.1}
+
+
+def test_subagent_attachment_root_rejects_same_path_from_different_project() -> None:
+    """共享目录路径不能替代 Project 执行树身份。"""
+
+    child = SimpleNamespace(uid="user-1", project_id="project-child", workdir_path="projects/shared")
+    root = SimpleNamespace(uid="user-1", project_id="project-root", workdir_path="projects/shared")
+
+    with pytest.raises(ValueError, match="Project Workdir"):
+        svc._validate_subagent_attachment_root(
+            root_conversation=root,
+            conversation=child,
+            uid="user-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_persist_agent_run_langfuse_trace_commits_before_execution(monkeypatch: pytest.MonkeyPatch):
+    """验证存在 trace_id 时写入 AgentRun 的 trace 绑定并在执行前提交事务。"""
+    calls: dict[str, object] = {}
+    db = _FakeSession()
+
+    class FakeRunRepository:
+        """记录 trace 绑定调用并断言使用同一数据库会话的仓库替身。"""
+        def __init__(self, session):
+            """断言传入会话与用例会话一致。"""
+            assert session is db
+
+        async def set_langfuse_trace_id(self, run_id, trace_id, *, worker_id):
+            """记录 run/trace/worker 绑定并返回更新后的 run 描述。"""
+            calls.update(run_id=run_id, trace_id=trace_id, worker_id=worker_id)
+            return SimpleNamespace(id=run_id)
+
+    monkeypatch.setattr(svc, "AgentRunRepository", FakeRunRepository)
+
+    await svc._persist_agent_run_langfuse_trace(
+        db=db,
+        meta={"run_id": "run-1", "worker_id": "worker-1"},
+        run_context=SimpleNamespace(trace_id="trace-1"),
+    )
+
+    assert calls == {"run_id": "run-1", "trace_id": "trace-1", "worker_id": "worker-1"}
+    assert db.commit_count == 1
+    assert db.rollback_count == 0
+
+
+@pytest.mark.asyncio
+async def test_persist_agent_run_langfuse_trace_skips_when_langfuse_is_disabled(monkeypatch: pytest.MonkeyPatch):
+    """验证 Langfuse 禁用或缺少 trace_id 时不访问仓库且不开启事务。"""
+    db = _FakeSession()
+
+    class UnexpectedRepository:
+        """构造即失败，证明禁用路径不构造 AgentRun 仓库。"""
+        def __init__(self, _session):
+            """触发构造即抛出断言失败。"""
+            raise AssertionError("Langfuse 禁用时不应访问 AgentRun repository")
+
+    monkeypatch.setattr(svc, "AgentRunRepository", UnexpectedRepository)
+
+    await svc._persist_agent_run_langfuse_trace(
+        db=db,
+        meta={"run_id": "run-1", "worker_id": "worker-1"},
+        run_context=SimpleNamespace(trace_id=None),
+    )
+
+    assert db.commit_count == 0
+    assert db.rollback_count == 0
+
+
+def test_build_langfuse_run_context_reads_evaluation_from_invocation_meta(monkeypatch: pytest.MonkeyPatch):
+    """验证从 agent_invocation_meta 提取评估元数据并生成对应 Langfuse metadata 与 tags，且不泄漏原始字段。"""
+    calls: dict[str, object] = {}
+
+    def fake_build_run_context(**kwargs):
+        """记录构建参数并返回包含 metadata/tags 的上下文替身。"""
+        calls.update(kwargs)
+        return SimpleNamespace(metadata=kwargs.get("extra_metadata") or {}, tags=kwargs.get("extra_tags") or [])
+
+    monkeypatch.setattr(svc, "build_run_context", fake_build_run_context)
+
+    result = svc._build_langfuse_run_context(
+        current_user=SimpleNamespace(id=1, uid="user-1", username="alice", department_id=7),
+        thread_id="thread-1",
+        agent_id="agent-a",
+        request_id="req-1",
+        operation="agent_chat_stream",
+        meta={
+            "source": "agent_evaluation",
+            "agent_invocation_meta": {
+                "evaluation": {
+                    "dataset_name": "dataset-a",
+                    "dataset_item_id": "item-1",
+                    "experiment_name": "exp-1",
+                }
+            },
+        },
+    )
+
+    assert result.metadata == {
+        "source": "agent_evaluation",
+        "feature": "agent_evaluation",
+        "evaluation_dataset_name": "dataset-a",
+        "evaluation_dataset_item_id": "item-1",
+        "evaluation_experiment_name": "exp-1",
+    }
+    assert result.tags == ["agent_evaluation", "dataset:dataset-a", "experiment:exp-1"]
+    assert "evaluation" not in result.metadata
+
+
+@pytest.mark.asyncio
+async def test_stream_agent_chat_commits_before_stream_and_persists_langfuse_context(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """验证 chat 流在开始执行前提交 trace 绑定、准备输入上下文与附件、保存最终 checkpoint 状态并正常结束。"""
+    calls: dict[str, object] = {}
+    lifecycle: list[str] = []
+    db = _FakeSession()
+
+    class FakeRunRepository:
+        """记录 trace 绑定调用并断言使用同一数据库会话的仓库替身。"""
+        def __init__(self, session):
+            """断言传入会话与用例会话一致。"""
+            assert session is db
+
+        async def set_langfuse_trace_id(self, run_id, trace_id, *, worker_id):
+            """记录 trace 绑定调用并返回 run 描述。"""
+            calls["trace_binding"] = {
+                "run_id": run_id,
+                "trace_id": trace_id,
+                "worker_id": worker_id,
+            }
+            return SimpleNamespace(id=run_id)
+
+    monkeypatch.setattr(svc, "AgentRunRepository", FakeRunRepository)
+
+    class FakeAgent:
+        """模拟 chat 流智能体：准备阶段校验提交与绑定顺序，然后产出模型消息与最终状态。"""
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """调用 on_prepared、校验提交与 trace 绑定后产出消息事件。"""
+            await kwargs.pop("on_prepared")()
+            assert db.commit_count == 2
+            assert calls["trace_binding"] == {
+                "run_id": "run-1",
+                "trace_id": "trace-seeded",
+                "worker_id": "worker-1",
+            }
+            assert lifecycle == ["prepared"]
+            lifecycle.append("streaming")
+            calls["stream_messages"] = messages
+            calls["stream_input_context"] = input_context
+            calls["stream_kwargs"] = kwargs
+            yield "messages", (AIMessageChunk(content="hello"), {"node": "llm"})
+
+        async def get_graph(self, *, context=None):
+            """返回提供空最终状态的假图。"""
+            class FakeGraph:
+                """仅实现 aget_state 的假图替身。"""
+                async def aget_state(self, config):
+                    """返回包含空消息/文件/artifact 的最终状态。"""
+                    return SimpleNamespace(values={"messages": [], "files": {}, "artifacts": []})
+
+            return FakeGraph()
+
+    async def fake_save_messages_from_langgraph_state(
+        *,
+        state,
+        thread_id,
+        conv_repo,
+        trace_info,
+        run_id=None,
+        request_id=None,
+        worker_id=None,
+        complete_run=False,
+        interrupt_run=False,
+        interrupt_error_type=None,
+        interrupt_error_message=None,
+        token_usage=None,
+    ):
+        """记录状态保存入参与 trace 信息并返回是否完成或中断。"""
+        calls["saved_state"] = {
+            "thread_id": thread_id,
+            "state": state,
+            "trace_info": trace_info,
+            "run_id": run_id,
+            "request_id": request_id,
+            "worker_id": worker_id,
+            "complete_run": complete_run,
+            "interrupt_run": interrupt_run,
+            "interrupt_error_type": interrupt_error_type,
+            "interrupt_error_message": interrupt_error_message,
+            "token_usage": token_usage,
+        }
+        return complete_run or interrupt_run
+
+    _patch_stream_scaffolding(
+        monkeypatch,
+        agent=FakeAgent(),
+        runtime_context={
+            "temperature": 0.1,
+        },
+        conversation=SimpleNamespace(
+            id=1,
+            uid="user-1",
+            agent_id="test-agent",
+            status="active",
+            extra_metadata={
+                "attachments": [
+                    {
+                        "file_id": "file-1",
+                        "file_name": "current.txt",
+                        "path": "/home/gem/user-data/projects/11111111-1111-4111-8111-111111111111/uploads/current.txt",
+                        "request_id": "req-1",
+                    },
+                    {
+                        "file_id": "file-2",
+                        "file_name": "history.txt",
+                        "path": "/home/gem/user-data/projects/11111111-1111-4111-8111-111111111111/uploads/history.txt",
+                        "request_id": "req-old",
+                    },
+                ]
+            },
+        ),
+        save_messages=fake_save_messages_from_langgraph_state,
+        build_run_context=lambda **kwargs: SimpleNamespace(
+            callbacks=["handler-1"],
+            metadata={"langfuse_user_id": kwargs["current_user"].uid, "langfuse_session_id": kwargs["thread_id"]},
+            tags=["copiaclaw", "chat"],
+            trace_id="trace-seeded",
+        ),
+        get_trace_info=lambda _run_context: {
+            "langfuse_trace_id": "trace-seeded",
+            "langfuse_session_id": "thread-1",
+        },
+        flush_langfuse=lambda: calls.setdefault("flushed", True),
+    )
+
+    async def on_prepared() -> None:
+        """在 prepared 回调中校验事务提交并记录生命周期阶段。"""
+        assert db.commit_count == 2
+        lifecycle.append("prepared")
+
+    def reject_error_fallback(**kwargs):
+        """正常结果来自最终 checkpoint，不能再次拼装仅错误路径使用的消息。"""
+        raise AssertionError("正常收尾不应构建备用 AIMessage")
+
+    monkeypatch.setattr(svc, "AIMessage", reject_error_fallback)
+    chunks = []
+    async for chunk in svc.stream_agent_chat(
+        agent_slug="test-agent",
+        thread_id="thread-1",
+        meta={"request_id": "req-1", "run_id": "run-1", "worker_id": "worker-1"},
+        input_message=build_chat_input_message("hello"),
+        current_user=SimpleNamespace(id=1, uid="user-1", role="user", department_id="dept-1"),
+        db=db,
+        on_prepared=on_prepared,
+    ):
+        chunks.append(json.loads(chunk.decode("utf-8")))
+
+    assert (
+        calls["stream_input_context"].items()
+        >= {
+            "temperature": 0.1,
+            "uid": "user-1",
+            "thread_id": "thread-1",
+            "run_id": "run-1",
+            "request_id": "req-1",
+        }.items()
+    )
+    assert calls["stream_kwargs"] == {
+        "callbacks": ["handler-1"],
+        "metadata": {"langfuse_user_id": "user-1", "langfuse_session_id": "thread-1"},
+        "tags": ["copiaclaw", "chat"],
+    }
+    model_message = calls["stream_messages"][0]
+    assert model_message.content.startswith("hello\n\n<attachment_context>")
+    assert "current.txt" in model_message.content
+    assert "history.txt" in model_message.content
+    assert calls["saved_state"]["trace_info"] == {
+        "langfuse_trace_id": "trace-seeded",
+        "langfuse_session_id": "thread-1",
+    }
+    assert calls["saved_state"]["state"].values == {"messages": [], "files": {}, "artifacts": []}
+    assert calls["saved_state"]["complete_run"] is True
+    assert chunks[-1]["status"] == "finished"
+    assert calls["stream_input_context"]["workdir_relative_path"] == "projects/11111111-1111-4111-8111-111111111111"
+    assert (
+        calls["stream_input_context"]["workdir_path"]
+        == "/home/gem/user-data/projects/11111111-1111-4111-8111-111111111111"
+    )
+    assert calls["stream_input_context"]["runtime_scope_id"] == "thread-1"
+    [init_attachment] = chunks[0]["msg"]["extra_metadata"]["attachments"]
+    assert init_attachment["file_name"] == "current.txt"
+    assert init_attachment["path"].endswith("/uploads/current.txt")
+    assert calls["flushed"] is True
+    assert isinstance(calls["stream_messages"][0], HumanMessage)
+    assert lifecycle == ["prepared", "streaming"]
+
+
+@pytest.mark.asyncio
+async def test_stream_agent_chat_partial_failure_preserves_trace_info(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """验证流中途异常时保存已产出部分消息并保留 Langfuse trace 信息，最终以 unexpected_error 结束。"""
+    calls: dict[str, object] = {}
+
+    class FakeAgent:
+        """产出部分响应后抛出流异常并支持终态校验的智能体替身。"""
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """先产出部分模型消息再抛出运行时异常。"""
+            del messages, input_context, kwargs
+            yield "messages", (AIMessageChunk(content="partial"), {"node": "llm"})
+            raise RuntimeError("stream failed")
+
+    @asynccontextmanager
+    async def fake_session_context():
+        """提供隔离内存会话上下文的异步上下文管理器。"""
+        yield _FakeSession()
+
+    async def fake_save_partial_message(
+        _conv_repo,
+        thread_id,
+        *,
+        full_msg,
+        trace_info,
+        **_kwargs,
+    ):
+        """记录部分消息保存参数（含 trace 信息）。"""
+        calls["partial"] = {
+            "thread_id": thread_id,
+            "content": full_msg.content,
+            "trace_info": trace_info,
+        }
+
+    _patch_stream_scaffolding(
+        monkeypatch,
+        agent=FakeAgent(),
+        build_run_context=lambda **_kwargs: SimpleNamespace(
+            callbacks=[],
+            metadata={},
+            tags=[],
+            trace_id="trace-partial",
+        ),
+        get_trace_info=lambda _run_context: {
+            "langfuse_trace_id": "trace-partial",
+            "langfuse_session_id": "thread-partial",
+        },
+    )
+    monkeypatch.setattr(svc.pg_manager, "get_async_session_context", fake_session_context)
+    monkeypatch.setattr(svc, "save_partial_message", fake_save_partial_message)
+
+    chunks = []
+    async for chunk in svc.stream_agent_chat(
+        agent_slug="test-agent",
+        thread_id="thread-partial",
+        meta={"request_id": "request-partial"},
+        input_message=build_chat_input_message("hello"),
+        current_user=SimpleNamespace(id=1, uid="user-1", role="user", department_id="dept-1"),
+        db=_FakeSession(),
+    ):
+        chunks.append(json.loads(chunk.decode("utf-8")))
+
+    assert calls["partial"] == {
+        "thread_id": "thread-partial",
+        "content": "partial",
+        "trace_info": {
+            "langfuse_trace_id": "trace-partial",
+            "langfuse_session_id": "thread-partial",
+        },
+    }
+    assert chunks[-1]["status"] == "error"
+    assert chunks[-1]["error_type"] == "unexpected_error"
+
+
+@pytest.mark.asyncio
+async def test_stream_agent_chat_creates_conversation_before_reading_workdir(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """验证新线程 chat 流先创建隐式项目与会话，再解析工作目录并正常结束。"""
+    class FakeAgent:
+        """产出模型消息并提供空最终状态的智能体替身。"""
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """产出一个模型消息事件。"""
+            del messages, input_context, kwargs
+            yield "messages", (AIMessageChunk(content="created"), {"node": "llm"})
+
+        async def get_graph(self, *, context=None):
+            """返回提供空最终状态的假图。"""
+            del context
+
+            class FakeGraph:
+                """仅实现 aget_state 的假图替身。"""
+                async def aget_state(self, _config):
+                    """返回空消息状态。"""
+                    return SimpleNamespace(values={"messages": []})
+
+            return FakeGraph()
+
+    agent = FakeAgent()
+    _patch_stream_scaffolding(monkeypatch, agent=agent)
+    repository_holder: dict[str, _FakeConvRepo] = {}
+
+    class NewThreadConversationRepository(_FakeConvRepo):
+        """首次查询返回不存在且支持创建会话的内存仓库替身。"""
+        def __init__(self, db):
+            """初始化仓库并记录实例以便断言创建结果。"""
+            super().__init__(db)
+            repository_holder["repo"] = self
+
+        async def get_conversation_by_thread_id(self, thread_id: str):
+            """总是返回 None，模拟新线程尚无会话。"""
+            del thread_id
+            return None
+
+    async def resolve_new_thread(**_kwargs):
+        """返回测试智能体与空会话，模拟新线程运行时解析。"""
+        return (
+            SimpleNamespace(slug="test-agent", backend_id="ChatbotAgent"),
+            agent,
+            {},
+            None,
+        )
+
+    async def create_project(**_kwargs):
+        """返回新隐式项目的标识与工作目录路径。"""
+        return SimpleNamespace(
+            id="11111111-1111-4111-8111-111111111111",
+            workdir_path="projects/11111111-1111-4111-8111-111111111111",
+        )
+
+    async def add_conversation(self, **kwargs):
+        """为指定线程创建并缓存带项目 ID 的会话。"""
+        conversation = self._conversation(kwargs["thread_id"])
+        conversation.project_id = kwargs["project_id"]
+        return conversation
+
+    NewThreadConversationRepository.add_conversation = add_conversation
+
+    monkeypatch.setattr(svc, "ConversationRepository", NewThreadConversationRepository)
+    monkeypatch.setattr(svc, "_resolve_agent_runtime", resolve_new_thread)
+    monkeypatch.setattr(svc, "create_implicit_project", create_project)
+    monkeypatch.setattr(svc, "ensure_bound_user_workdir", lambda _uid, _path: None)
+
+    async def resolve_path(*, conversation, **_kwargs):
+        """断言会话已绑定项目后返回固定工作目录路径。"""
+        assert conversation.project_id == "11111111-1111-4111-8111-111111111111"
+        return "projects/11111111-1111-4111-8111-111111111111"
+
+    monkeypatch.setattr(svc, "resolve_conversation_workdir_path", resolve_path)
+
+    chunks = []
+    async for chunk in svc.stream_agent_chat(
+        agent_slug="test-agent",
+        thread_id="new-thread",
+        meta={"request_id": "new-request"},
+        input_message=build_chat_input_message("hello"),
+        current_user=SimpleNamespace(id=1, uid="user-1", role="user", department_id="dept-1"),
+        db=_FakeSession(),
+    ):
+        chunks.append(json.loads(chunk.decode("utf-8")))
+
+    assert chunks[-1]["status"] == "finished"
+    conversation = repository_holder["repo"].conversations["new-thread"]
+    assert conversation.project_id == "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.mark.asyncio
+async def test_stream_agent_chat_does_not_bootstrap_sandbox_before_agent_execution(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """验证纯文本 chat 流不会构造沙盒后端或物化 Skill 投影根即开始并完成执行。"""
+    agent_started = False
+
+    class FakeAgent:
+        """记录是否启动执行并产出文本响应的智能体替身。"""
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """标记执行已开始并产出一个模型消息事件。"""
+            nonlocal agent_started
+            del messages, input_context, kwargs
+            agent_started = True
+            yield "messages", (AIMessageChunk(content="runs without sandbox"), {"node": "llm"})
+
+    _patch_stream_scaffolding(
+        monkeypatch,
+        agent=FakeAgent(),
+        conversation=SimpleNamespace(
+            id=1,
+            uid="user-1",
+            agent_id="test-agent",
+            status="active",
+            extra_metadata={"attachments": [{"file_id": "file-1"}]},
+        ),
+    )
+
+    class UnexpectedSandboxBackend:
+        """禁止构造的沙盒后端替身，验证纯文本流不预创建沙盒。"""
+        def __init__(self, **_kwargs):
+            """触发构造即抛出断言失败。"""
+            raise AssertionError("纯文本 Agent 流不应构造 Sandbox Backend")
+
+        def ensure_available(self):
+            """若被调用则断言失败。"""
+            raise AssertionError("纯文本 Agent 流不应预创建 Sandbox")
+
+    monkeypatch.setattr(svc, "ProvisionerSandboxBackend", UnexpectedSandboxBackend, raising=False)
+    monkeypatch.setattr(
+        svc,
+        "get_user_skills_root_dir",
+        lambda _uid: (_ for _ in ()).throw(AssertionError("纯文本 Agent 流不应物化 Skill 投影根")),
+        raising=False,
+    )
+
+    chunks = []
+    async for chunk in svc.stream_agent_chat(
+        agent_slug="test-agent",
+        thread_id="thread-1",
+        meta={"request_id": "req-1"},
+        input_message=build_chat_input_message("hello"),
+        current_user=SimpleNamespace(id=1, uid="user-1", role="user", department_id="dept-1"),
+        db=_FakeSession(),
+    ):
+        chunks.append(json.loads(chunk.decode("utf-8")))
+
+    assert agent_started is True
+    assert chunks[-1]["status"] == "finished"
+    assert any(chunk.get("response") == "runs without sandbox" for chunk in chunks)
+
+
+@pytest.mark.asyncio
+async def test_stream_agent_chat_output_persistence_failure_is_terminal_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """验证最终状态输出持久化失败时流以 output_persistence_error 错误终态结束，不发布完成或警告事件。"""
+    class FakeAgent:
+        """产出模型消息并提供空最终状态的智能体替身。"""
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """产出一个模型消息事件。"""
+            del messages, input_context, kwargs
+            yield "messages", (AIMessageChunk(content="answer"), {"node": "llm"})
+
+        async def get_graph(self, *, context=None):
+            """返回提供空最终状态的假图。"""
+            del context
+
+            class FakeGraph:
+                """仅实现 aget_state 的假图替身。"""
+                async def aget_state(self, _config):
+                    """返回空消息状态。"""
+                    return SimpleNamespace(values={"messages": []})
+
+            return FakeGraph()
+
+    async def fail_output_persistence(**_kwargs):
+        """模拟输出绑定拒绝并抛出异常。"""
+        raise ValueError("output binding rejected")
+
+    _patch_stream_scaffolding(
+        monkeypatch,
+        agent=FakeAgent(),
+        save_messages=fail_output_persistence,
+    )
+
+    chunks = []
+    async for chunk in svc.stream_agent_chat(
+        agent_slug="test-agent",
+        thread_id="thread-output-error",
+        meta={
+            "run_id": "run-output-error",
+            "request_id": "request-output-error",
+            "worker_id": "worker-output-error:attempt-1",
+        },
+        input_message=build_chat_input_message("hello"),
+        current_user=SimpleNamespace(id=1, uid="user-1", role="user", department_id="dept-1"),
+        db=_FakeSession(),
+    ):
+        chunks.append(json.loads(chunk.decode("utf-8")))
+
+    assert chunks[-1]["status"] == "error"
+    assert chunks[-1]["error_type"] == "output_persistence_error"
+    assert all(chunk.get("status") not in {"finished", "warning"} for chunk in chunks)
+
+
+@pytest.mark.asyncio
+async def test_stream_agent_chat_maps_raw_protocol_events_to_copiaclaw_stream_events(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """验证原始协议消息事件被映射为 CopiaClaw message_delta 与 tool_call 流事件，且不暴露原始 msg 字段。"""
+    class FakeGraph:
+        """仅实现 aget_state 的假图替身。"""
+        async def aget_state(self, _config):
+            """返回包含空消息/文件/artifact 的最终状态。"""
+            return SimpleNamespace(values={"messages": [], "files": {}, "artifacts": []})
+
+    class FakeAgent:
+        """逐条产出原始协议事件并禁止 stream_messages 回退的智能体替身。"""
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """产出消息开始、文本增量、工具调用参数增量、工具调用完成与消息结束事件。"""
+            del messages, input_context, kwargs
+            metadata = {"run_id": "run-1"}
+            yield "messages", ({"event": "message-start", "id": "msg-1", "role": "ai"}, metadata)
+            yield "messages", ({"event": "content-block-start", "index": 0, "content": {"type": "text"}}, metadata)
+            yield (
+                "messages",
+                (
+                    {"event": "content-block-delta", "index": 0, "delta": {"type": "text-delta", "text": "hello"}},
+                    metadata,
+                ),
+            )
+            yield (
+                "messages",
+                (
+                    {
+                        "event": "content-block-delta",
+                        "index": 1,
+                        "delta": {
+                            "type": "block-delta",
+                            "fields": {
+                                "type": "tool_call_chunk",
+                                "id": "call-1",
+                                "name": "task",
+                                "args": '{"description":"do',
+                                "index": 0,
+                            },
+                        },
+                    },
+                    metadata,
+                ),
+            )
+            yield (
+                "messages",
+                (
+                    {
+                        "event": "content-block-finish",
+                        "index": 1,
+                        "content": {
+                            "type": "tool_call",
+                            "id": "call-1",
+                            "name": "task",
+                            "args": {"description": "do work", "subagent_slug": "worker"},
+                        },
+                    },
+                    metadata,
+                ),
+            )
+            yield "messages", ({"event": "message-finish", "usage": {}}, metadata)
+
+        async def stream_messages(self, messages, input_context=None, **kwargs):
+            """若被调用则断言失败，证明服务只走带状态流接口。"""
+            raise AssertionError("stream_messages fallback should not be used")
+
+        async def get_graph(self, *, context=None):
+            """返回提供最终状态的假图。"""
+            return FakeGraph()
+
+    _patch_stream_scaffolding(monkeypatch, agent=FakeAgent())
+
+    chunks = []
+    async for chunk in svc.stream_agent_chat(
+        agent_slug="test-agent",
+        thread_id="thread-1",
+        meta={"request_id": "req-1"},
+        input_message=build_chat_input_message("hello"),
+        current_user=SimpleNamespace(id=1, uid="user-1", role="user", department_id="dept-1"),
+        db=_FakeSession(),
+    ):
+        chunks.append(json.loads(chunk.decode("utf-8")))
+
+    loading_chunks = [chunk for chunk in chunks if chunk.get("status") == "loading"]
+    assert [chunk["stream_event"]["type"] for chunk in loading_chunks] == ["message_delta", "tool_call"]
+    assert loading_chunks[0]["response"] == "hello"
+    assert loading_chunks[0]["stream_event"] == {
+        "type": "message_delta",
+        "message_id": "msg-1",
+        "thread_id": "thread-1",
+        "namespace": [],
+        "content": "hello",
+    }
+    assert loading_chunks[1]["response"] == ""
+    assert loading_chunks[1]["stream_event"] == {
+        "type": "tool_call",
+        "message_id": "msg-1",
+        "tool_call_id": "call-1",
+        "name": "task",
+        "args": {"description": "do work", "subagent_slug": "worker"},
+        "index": 1,
+        "thread_id": "thread-1",
+        "namespace": [],
+    }
+    assert all("msg" not in chunk for chunk in loading_chunks)
+
+
+@pytest.mark.asyncio
+async def test_stream_agent_chat_emits_realtime_agent_state_from_values(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """验证流中 values 事件实时映射为 agent_state 分片，最终补发终态，并在 meta 中使用 agent_slug。"""
+    class FakeGraph:
+        """仅实现 aget_state 的假图替身。"""
+        async def aget_state(self, _config):
+            """返回带已完成 todo 的最终状态。"""
+            return SimpleNamespace(values={"todos": [{"content": "done", "status": "completed"}]})
+
+    class FakeAgent:
+        """产出多个 values 状态快照与消息事件的智能体替身。"""
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """依次产出 pending、in_progress、重复 in_progress 的 values 事件与模型消息。"""
+            yield "values", {"messages": [], "todos": [{"content": "step 1", "status": "pending"}]}
+            yield "values", {"messages": [], "todos": [{"content": "step 1", "status": "in_progress"}]}
+            yield "values", {"messages": [], "todos": [{"content": "step 1", "status": "in_progress"}]}
+            yield "messages", (AIMessageChunk(content="hello"), {"node": "llm"})
+
+        async def stream_messages(self, messages, input_context=None, **kwargs):
+            """若被调用则断言失败，证明服务只走带状态流接口。"""
+            raise AssertionError("stream_messages fallback should not be used")
+
+        async def get_graph(self, *, context=None):
+            """返回提供最终状态的假图。"""
+            return FakeGraph()
+
+    _patch_stream_scaffolding(monkeypatch, agent=FakeAgent())
+
+    chunks = []
+    async for chunk in svc.stream_agent_chat(
+        agent_slug="test-agent",
+        thread_id="thread-1",
+        meta={"request_id": "req-1"},
+        input_message=build_chat_input_message("hello"),
+        current_user=SimpleNamespace(id=1, uid="user-1", role="user", department_id="dept-1"),
+        db=_FakeSession(),
+    ):
+        chunks.append(json.loads(chunk.decode("utf-8")))
+
+    agent_state_chunks = [chunk for chunk in chunks if chunk.get("status") == "agent_state"]
+    assert len(agent_state_chunks) == 3
+    assert agent_state_chunks[0]["agent_state"]["todos"][0]["status"] == "pending"
+    assert agent_state_chunks[1]["agent_state"]["todos"][0]["status"] == "in_progress"
+    assert agent_state_chunks[2]["agent_state"]["todos"][0]["status"] == "completed"
+    assert all("agent_slug" in chunk.get("meta", {}) for chunk in chunks if isinstance(chunk.get("meta"), dict))
+    assert all("agent_id" not in chunk.get("meta", {}) for chunk in chunks if isinstance(chunk.get("meta"), dict))
+
+
+@pytest.mark.asyncio
+async def test_stream_agent_chat_maps_custom_compression_event_to_context_compression_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """验证自定义上下文压缩事件被映射为 context_compression 分片并保留状态、cutoff_index 与文件路径。"""
+    class FakeGraph:
+        """仅实现 aget_state 的假图替身。"""
+        async def aget_state(self, _config):
+            """返回空消息最终状态。"""
+            return SimpleNamespace(values={"messages": []})
+
+    class FakeAgent:
+        """产出开始/完成上下文压缩 custom 事件与模型消息的智能体替身。"""
+        context_schema = _FakeContext
+
+        async def stream_messages_with_state(self, messages, input_context=None, **kwargs):
+            """产出上下文压缩开始与完成事件以及模型消息。"""
+            yield "custom", {"type": "copiaclaw.context_compression", "status": "started"}
+            yield "messages", (AIMessageChunk(content="hi"), {"node": "llm"})
+            yield (
+                "custom",
+                {
+                    "type": "copiaclaw.context_compression",
+                    "status": "completed",
+                    "cutoff_index": 5,
+                    "file_path": "/conv/x.md",
+                },
+            )
+
+        async def stream_messages(self, messages, input_context=None, **kwargs):
+            """若被调用则断言失败，证明服务只走带状态流接口。"""
+            raise AssertionError("stream_messages fallback should not be used")
+
+        async def get_graph(self, *, context=None):
+            """返回提供最终状态的假图。"""
+            return FakeGraph()
+
+    _patch_stream_scaffolding(monkeypatch, agent=FakeAgent())
+
+    chunks = []
+    async for chunk in svc.stream_agent_chat(
+        agent_slug="test-agent",
+        thread_id="thread-1",
+        meta={"request_id": "req-1"},
+        input_message=build_chat_input_message("hello"),
+        current_user=SimpleNamespace(id=1, uid="user-1", role="user", department_id="dept-1"),
+        db=_FakeSession(),
+    ):
+        chunks.append(json.loads(chunk.decode("utf-8")))
+
+    compression_chunks = [chunk for chunk in chunks if chunk.get("status") == "context_compression"]
+    assert len(compression_chunks) == 2
+    assert compression_chunks[0]["compression"]["status"] == "started"
+    assert compression_chunks[1]["compression"]["status"] == "completed"
+    assert compression_chunks[1]["compression"]["cutoff_index"] == 5
+    assert compression_chunks[1]["compression"]["file_path"] == "/conv/x.md"

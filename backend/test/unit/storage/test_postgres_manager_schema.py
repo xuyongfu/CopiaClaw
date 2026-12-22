@@ -1,0 +1,356 @@
+"""覆盖 PostgreSQL Schema 契约与迁移收敛 SQL：业务/知识元数据隔离、当前版本校验、fresh schema 与收敛 DDL 一致性、历史数据回填顺序与索引约束创建。"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+import pytest
+
+from copiaclaw.storage.postgres.manager import (
+    BUSINESS_SCHEMA_VERSION,
+    KNOWLEDGE_SCHEMA_VERSION,
+    BusinessBase,
+    KnowledgeBase,
+    PostgresManager,
+)
+from copiaclaw.storage.postgres.models_business import AgentRun
+
+
+def test_business_and_knowledge_metadata_are_disjoint():
+    """业务与知识域 metadata 保持独立，迁移器分别创建两个域。"""
+
+    assert BusinessBase is not KnowledgeBase
+    assert "users" in BusinessBase.metadata.tables
+    assert "knowledge_bases" not in BusinessBase.metadata.tables
+    assert "evaluation_runs" not in BusinessBase.metadata.tables
+    assert "knowledge_bases" in KnowledgeBase.metadata.tables
+    assert "evaluation_runs" in KnowledgeBase.metadata.tables
+    assert "users" not in KnowledgeBase.metadata.tables
+
+
+@pytest.mark.asyncio
+async def test_require_current_schema_rejects_missing_or_incompatible_domains(monkeypatch):
+    """验证缺少任一 Schema 域或版本不匹配时失败，版本匹配时通过。"""
+    manager = PostgresManager()
+
+    monkeypatch.setattr(manager, "get_schema_versions", lambda: _async_value({}))
+    with pytest.raises(RuntimeError, match=r"business=missing .*knowledge=missing"):
+        await manager.require_current_schema()
+
+    monkeypatch.setattr(manager, "get_schema_versions", lambda: _async_value({"business": 99}))
+    with pytest.raises(RuntimeError, match=r"business=99"):
+        await manager.require_current_schema()
+
+    monkeypatch.setattr(
+        manager,
+        "get_schema_versions",
+        lambda: _async_value({"business": BUSINESS_SCHEMA_VERSION, "knowledge": KNOWLEDGE_SCHEMA_VERSION}),
+    )
+    await manager.require_current_schema()
+
+
+async def _async_value(value):
+    """把常量包装为 awaitable，供替换异步版本查询。"""
+    return value
+
+
+def test_project_uid_foreign_key_has_schema_convergence_name():
+    """ORM fresh schema 必须与后续收敛 SQL 使用同一 FK 名称。"""
+    projects = BusinessBase.metadata.tables["projects"]
+
+    assert [constraint.name for constraint in projects.foreign_key_constraints] == ["fk_projects_uid_users"]
+
+
+def test_project_lifecycle_columns_and_constraint_are_in_fresh_schema():
+    """Fresh schema 与升级收敛必须共享 Project 软删除契约。"""
+    projects = BusinessBase.metadata.tables["projects"]
+
+    assert projects.c.status.nullable is False
+    assert "deleted_at" in projects.c
+    assert "ck_projects_status" in {constraint.name for constraint in projects.constraints}
+
+
+def test_agent_run_serialization_does_not_project_removed_redis_cursor():
+    """AgentRun 序列化不再暴露已删除的 Redis 游标字段。"""
+    run = AgentRun(
+        id="run-1",
+        conversation_thread_id="thread-1",
+        runtime_scope_id="thread-1",
+        agent_slug="main",
+        uid="user-1",
+        request_id="request-1",
+        input_payload={},
+    )
+
+    assert "last_event_id" not in AgentRun.__table__.c
+    assert "last_event_id" not in run.to_dict()
+
+
+class _RecordingConnection:
+    """记录执行语句文本的假连接。"""
+    def __init__(self):
+        """初始化语句记录列表。"""
+        self.statements: list[str] = []
+
+    async def execute(self, statement, params=None):
+        """追加语句文本并忽略参数。"""
+        self.statements.append(str(statement))
+
+
+class _RecordingBegin:
+    """为假引擎提供返回记录连接的异步事务上下文。"""
+    def __init__(self, connection: _RecordingConnection):
+        """保存底层记录连接。"""
+        self.connection = connection
+
+    async def __aenter__(self):
+        """返回记录连接本身。"""
+        return self.connection
+
+    async def __aexit__(self, exc_type, exc, tb):
+        """不压制异常并结束事务上下文。"""
+        return False
+
+
+class _RecordingEngine:
+    """提供 begin() 返回记录事务上下文的假引擎。"""
+    def __init__(self, connection: _RecordingConnection):
+        """保存记录连接。"""
+        self.connection = connection
+
+    def begin(self):
+        """返回包装该连接的记录事务上下文。"""
+        return _RecordingBegin(self.connection)
+
+
+@asynccontextmanager
+async def _recording_manager():
+    """用记录引擎临时替换 PostgresManager 引擎的异步上下文，退出时恢复原状态。"""
+    manager = PostgresManager()
+    original_initialized = manager._initialized
+    original_engine = manager.async_engine
+    connection = _RecordingConnection()
+
+    manager._initialized = True
+    manager.async_engine = _RecordingEngine(connection)
+    try:
+        yield manager, connection
+    finally:
+        manager._initialized = original_initialized
+        manager.async_engine = original_engine
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_backfills_subagent_thread_columns_before_dropping_legacy_columns():
+    """验证 subagent 字段先回填再删除旧列，并新增 Project 生命周期列与状态约束。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+
+    assert "SET agent_slug = agent_id" in statements
+    assert "SET conversation_thread_id = thread_id" in statements
+    assert "SET created_by_run_id = COALESCE(parent_agent_run_id, parent_run_id)" in statements
+    assert "SET subagent_slug = c.agent_id" in statements
+    assert "SET created_by_run_id = created_by_parent_run_id::VARCHAR" in statements
+    assert "ALTER COLUMN subagent_slug SET NOT NULL" in statements
+    assert "ALTER COLUMN created_by_run_id SET NOT NULL" in statements
+    assert statements.index("SET agent_slug = agent_id") < statements.index("DROP COLUMN IF EXISTS agent_id")
+    assert statements.index("SET conversation_thread_id = thread_id") < statements.index(
+        "DROP COLUMN IF EXISTS thread_id"
+    )
+    assert statements.index("COALESCE(parent_agent_run_id, parent_run_id)") < statements.index(
+        "DROP COLUMN IF EXISTS parent_agent_run_id"
+    )
+    assert statements.index("created_by_parent_run_id") < statements.index(
+        "DROP COLUMN IF EXISTS created_by_parent_run_id"
+    )
+    assert "ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'active'" in statements
+    assert "ADD COLUMN IF NOT EXISTS deleted_at" in statements
+    assert "ADD CONSTRAINT ck_projects_status" in statements
+
+
+@pytest.mark.asyncio
+async def test_release_upgrade_converges_run_timing_and_removes_cursor():
+    """发布版升级使用同一套完整 DDL，包含全部模型前时间且删除旧游标。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    for column in ("prepared_at", "first_output_at", "first_model_request_at"):
+        assert (
+            f"ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS {column} TIMESTAMP WITHOUT TIME ZONE"
+            in connection.statements
+        )
+    assert "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS last_event_id" in connection.statements
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_cleans_duplicate_active_agent_runs_before_unique_index():
+    """验证创建唯一活跃 Run 索引前先收敛重复数据并记录冲突。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+
+    assert "WITH duplicated_active_runs AS" in statements
+    assert "active_run_migration_conflict" in statements
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_runs_one_active_per_thread" in statements
+    assert statements.index("WITH duplicated_active_runs AS") < statements.index(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_runs_one_active_per_thread"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_backfills_unviewed_marker_for_no_run_threads():
+    """没有 chat/resume Run 的历史会话要写入未读哨兵，确保回填探测条件收敛为 false。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+
+    assert "SELECT EXISTS (SELECT 1 FROM conversations WHERE last_viewed_run_id IS NULL)" in statements
+    assert "SET last_viewed_run_id = r.run_id" in statements
+    assert "SET last_viewed_run_id = :marker WHERE last_viewed_run_id IS NULL" in statements
+    assert statements.index("SET last_viewed_run_id = r.run_id") < statements.index(
+        "SET last_viewed_run_id = :marker WHERE last_viewed_run_id IS NULL"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_creates_user_config_table():
+    """验证业务 Schema 收敛创建 user_config 表及默认字段。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+
+    assert "CREATE TABLE IF NOT EXISTS user_config" in statements
+    assert "enable_memory BOOLEAN NOT NULL DEFAULT FALSE" in statements
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_creates_generic_config_options_table():
+    """验证创建 config_options 表结构及唯一键索引。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+
+    assert "CREATE TABLE IF NOT EXISTS config_options" in statements
+    assert "params JSONB NOT NULL" in statements
+    assert "value JSONB NOT NULL" in statements
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS ix_config_options_key" in statements
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_adds_run_origin_snapshot_columns():
+    """验证为 Run 与 Request 补充来源渠道、外部 ID 与来源元数据列。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+    assert "agent_runs ADD COLUMN IF NOT EXISTS source VARCHAR(32)" in statements
+    assert "agent_runs ADD COLUMN IF NOT EXISTS channel VARCHAR(32)" in statements
+    assert "agent_runs ADD COLUMN IF NOT EXISTS external_id VARCHAR(128)" in statements
+    assert "agent_runs ADD COLUMN IF NOT EXISTS origin_metadata JSONB" in statements
+    assert "agent_run_requests ADD COLUMN IF NOT EXISTS channel VARCHAR(32)" in statements
+    assert "agent_run_requests ADD COLUMN IF NOT EXISTS external_id VARCHAR(128)" in statements
+    assert "agent_run_requests ADD COLUMN IF NOT EXISTS origin_metadata JSONB" in statements
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_adds_idempotent_agent_run_lease_columns_and_index():
+    """验证幂等添加 Run 执行所有权（worker/heartbeat/lease）列并建立过期扫描索引。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+    assert "agent_runs ADD COLUMN IF NOT EXISTS worker_id VARCHAR(128)" in statements
+    assert "agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMP WITHOUT TIME ZONE" in statements
+    assert "agent_runs ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMP WITHOUT TIME ZONE" in statements
+    assert "CREATE INDEX IF NOT EXISTS ix_agent_runs_status_lease_expires" in statements
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_adds_nonterminal_run_shape_constraint_without_scanning_history():
+    """验证非终态 Run 形状约束以 NOT VALID 幂等添加，避免扫描历史数据。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+    assert "ck_agent_runs_nonterminal_shape" in statements
+    assert "run_type = 'resume'" in statements
+    assert "run_type = 'subagent'" in statements
+    assert "NOT VALID" in statements
+    assert "EXCEPTION WHEN duplicate_object" in statements
+
+
+@pytest.mark.asyncio
+async def test_ensure_business_schema_removes_unbound_api_keys_before_requiring_user_id():
+    """验证先迁移或清理无主 API Key 再收紧 user_id 非空，并按顺序回填撤销状态、建立索引。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+
+    statements = "\n".join(connection.statements)
+
+    assert "UPDATE cli_auth_sessions" in statements
+    assert "DELETE FROM api_keys WHERE user_id IS NULL" in statements
+    assert "ALTER TABLE IF EXISTS api_keys ALTER COLUMN user_id SET NOT NULL" in statements
+    assert statements.index("UPDATE cli_auth_sessions") < statements.index("DELETE FROM api_keys WHERE user_id IS NULL")
+    assert statements.index("DELETE FROM api_keys WHERE user_id IS NULL") < statements.index(
+        "ALTER TABLE IF EXISTS api_keys ALTER COLUMN user_id SET NOT NULL"
+    )
+    assert "ALTER TABLE IF EXISTS api_keys ADD COLUMN IF NOT EXISTS request_id VARCHAR(64)" in statements
+    assert "ALTER TABLE IF EXISTS api_keys ADD COLUMN IF NOT EXISTS intent_hash VARCHAR(64)" in statements
+    assert (
+        "ALTER TABLE IF EXISTS api_keys ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMP WITHOUT TIME ZONE" in statements
+    )
+    assert "users.is_deleted <> 0" in statements
+    assert "COALESCE(api_key.revoked_at, users.deleted_at, CURRENT_TIMESTAMP)" in statements
+    assert statements.index("ADD COLUMN IF NOT EXISTS revoked_at") < statements.index("users.is_deleted <> 0")
+    assert statements.index("users.is_deleted <> 0") < statements.index(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_api_keys_request_id"
+    )
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS ix_api_keys_request_id" in statements
+    assert "CREATE INDEX IF NOT EXISTS ix_api_keys_revoked_at" in statements
+
+
+@pytest.mark.asyncio
+async def test_share_config_migration_wraps_legacy_scopes_as_read_only():
+    """Agent/skill 迁移只把旧 scope 写入 read_scope，manage_scope 置空，避免把历史只读/使用权限追溯升级为 MANAGE。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_business_schema()
+        await manager.ensure_knowledge_schema()
+
+    statements = "\n".join(connection.statements)
+    assert "UPDATE agents SET share_config = jsonb_build_object" in statements
+    assert "UPDATE skills SET share_config = jsonb_build_object" in statements
+    assert "UPDATE knowledge_bases SET share_config = jsonb_build_object" in statements
+    assert "'read_scope'" in statements
+    assert "'manage_scope', NULL" in statements
+    assert "ALTER TABLE IF EXISTS agents ALTER COLUMN share_config TYPE JSONB USING share_config::jsonb" in statements
+    assert "ALTER TABLE IF EXISTS skills ALTER COLUMN share_config TYPE JSONB USING share_config::jsonb" in statements
+    assert statements.index(
+        "ALTER TABLE IF EXISTS agents ALTER COLUMN share_config TYPE JSONB USING share_config::jsonb"
+    ) < statements.index("UPDATE agents SET share_config = jsonb_build_object")
+    assert statements.index(
+        "ALTER TABLE IF EXISTS skills ALTER COLUMN share_config TYPE JSONB USING share_config::jsonb"
+    ) < statements.index("UPDATE skills SET share_config = jsonb_build_object")
+    assert "ALTER TABLE IF EXISTS agents ALTER COLUMN share_config DROP DEFAULT" in statements
+    assert "ALTER TABLE IF EXISTS skills ALTER COLUMN share_config DROP DEFAULT" in statements
+
+
+@pytest.mark.asyncio
+async def test_ensure_knowledge_schema_rebuilds_vectors_for_incomplete_legacy_chunks():
+    """验证知识 Schema 收敛补建旧 chunk 的图谱向量索引并重算不一致状态。"""
+    async with _recording_manager() as (manager, connection):
+        await manager.ensure_knowledge_schema()
+
+    statements = "\n".join(connection.statements)
+
+    assert (
+        "UPDATE knowledge_chunks SET graph_structure_indexed = TRUE "
+        "WHERE graph_indexed IS TRUE AND graph_structure_indexed IS NOT TRUE"
+    ) in statements
+    assert "mention.entity_id = entity.entity_id AND chunk.graph_indexed IS NOT TRUE" in statements
+    assert "mention.triple_id = triple.triple_id AND chunk.graph_indexed IS NOT TRUE" in statements
+    assert "THEN 'pending' ELSE 'indexed'" in statements
