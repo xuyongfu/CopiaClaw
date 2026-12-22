@@ -1,0 +1,26 @@
+# 单位信息配置文件
+# 用于配置网站的基本信息、品牌信息等
+
+# 组织信息
+organization:
+  name: "汇智天枢"               # 完整组织名称
+  logo: "/graduation-cap.svg"       # Logo文件路径（放在 web/public 目录下）
+  avatar: "/graduation-cap.svg"      # 头像文件路径（放在 web/public 目录下）
+  login_bg: "/login-bg-tech.svg"  # 登录背景图片路径（放在 web/public 目录下）
+
+# 项目信息
+branding:
+  name: "CopiaClaw"
+  title: "团队知识无缝互通，智能体自主行动"     # 系统标题
+  subtitle: "知识库 × 知识图谱 × 智能体 Harness，开源且可私有部署"   # 副标题（subtitles 为空时使用）
+  subtitles:
+    - "多租户隔离、权限与模型治理，按组织级标准构建"
+    - "从回答问题到交付任务，工具调用与沙盒执行自成闭环"
+    - "知识与智能体互为依据，每一回答皆有据可循"
+    - "Docker Compose 即刻部署，数据主权始终留在内网"
+
+# 页脚信息
+footer:
+  copyright: "© 汇智天枢 2026 v{{COPIACLAW_VERSION}}"
+  user_agreement_url: "/protocols/user-agreement.template.html"
+  privacy_policy_url: "/protocols/privacy-policy.template.html"
