@@ -136,6 +136,8 @@ const CODE_FENCE_LANGUAGE_RE = /(^|\n) {0,3}(```+|~~~+)[ \t]*([^\s:,`]*)/g
 
 const normalizeTheme = (theme) => (theme === 'github-dark' ? 'github-dark' : 'github-light')
 const hasCodeFence = (content) => CODE_FENCE_RE.test(content)
+// Node/SSR 没有浏览器 DOM 时 dompurify 默认导出不含 sanitize，直接走安全文本降级。
+const canSanitizeHtml = typeof DOMPurify?.sanitize === 'function'
 
 const sanitizeHtmlPreviewSrcdoc = (html) =>
   DOMPurify.sanitize(html, {
@@ -208,6 +210,9 @@ const getRenderer = async (theme, needsHighlight) => {
 
 export const renderMarkdown = async (content, { theme = 'github-light' } = {}) => {
   try {
+    if (!canSanitizeHtml) {
+      return `<pre>${escapeHtml(content)}</pre>`
+    }
     const normalizedContent = normalizeHtmlTagQuotes(normalizeLegacyMinioPublicUrls(content))
     const htmlPreviewContent = renderHtmlPreviewBlocks(normalizedContent, {
       sanitizeHtml: sanitizeHtmlPreviewSrcdoc
