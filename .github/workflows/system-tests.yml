@@ -70,14 +70,7 @@ jobs:
           EOF
           grep -E "^(JWT_SECRET_KEY|API_KEY_DERIVATION_SECRET|SANDBOX_PROVISIONER_TOKEN|LANGFUSE_PUBLIC_KEY|LANGFUSE_SECRET_KEY|LANGFUSE_BASE_URL)=.+" .env
       - name: Start focused runtime topology
-        run: |
-          set -o pipefail
-          if ! docker compose up -d --build postgres redis minio sandbox-provisioner api worker 2>&1 | tee /tmp/compose-up.log; then
-            while IFS= read -r line; do
-              [ -n "$line" ] && echo "::error title=Compose startup failed::$line"
-            done < <(tail -n 80 /tmp/compose-up.log)
-            exit 1
-          fi
+        run: docker compose up -d --build postgres redis minio sandbox-provisioner api worker
       - name: Wait for truthful readiness
         run: |
           for attempt in $(seq 1 90); do
