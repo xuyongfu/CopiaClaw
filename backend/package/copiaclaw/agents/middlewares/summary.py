@@ -27,10 +27,10 @@ from langgraph.config import get_stream_writer
 from langgraph.constants import TAG_NOSTREAM
 
 from copiaclaw.agents.context import (
+    DEFAULT_COPIACLAW_SUMMARY_PROMPT,
     DEFAULT_SUMMARY_KEEP_MESSAGES,
     DEFAULT_SUMMARY_THRESHOLD_K,
     DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT,
-    DEFAULT_COPIACLAW_SUMMARY_PROMPT,
 )
 from copiaclaw.models.chat import load_chat_model, resolve_chat_model_spec
 from copiaclaw.utils.logging_config import logger

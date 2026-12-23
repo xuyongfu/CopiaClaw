@@ -7,10 +7,6 @@
 import uuid
 from typing import Any
 
-from fastapi import HTTPException
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.models.utils import parse_assistant_message_body
 from copiaclaw.repositories.agent_repository import AgentRepository
 from copiaclaw.repositories.agent_run_repository import AgentRunRepository
@@ -33,6 +29,10 @@ from copiaclaw.utils.datetime_utils import format_utc_datetime
 from copiaclaw.utils.logging_config import logger
 from copiaclaw.workspace.paths import ensure_bound_user_workdir
 from copiaclaw.workspace.workdir import Workdir
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 MESSAGE_AUDIT_LIMIT = 500
 AGENT_RUN_TRACE_LIMIT = 500

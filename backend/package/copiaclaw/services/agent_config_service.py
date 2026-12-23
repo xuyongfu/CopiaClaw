@@ -6,10 +6,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.agents.context import BaseContext, filter_config_by_role, resolve_agent_resource_options
 from copiaclaw.repositories.agent_repository import AGENT_RESOURCE_CONFIG_FIELDS
 from copiaclaw.storage.postgres.models_business import User
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def prepare_agent_config_write(

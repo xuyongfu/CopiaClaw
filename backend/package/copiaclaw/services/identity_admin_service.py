@@ -2,16 +2,16 @@
 
 from dataclasses import dataclass
 
-from fastapi import Request
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.repositories.department_repository import DepartmentRepository
 from copiaclaw.repositories.user_repository import UserRepository
 from copiaclaw.services.operation_log_service import log_operation
 from copiaclaw.storage.postgres.models_business import Department, User
 from copiaclaw.utils.auth_utils import AuthUtils
 from copiaclaw.utils.datetime_utils import utc_now_naive
+from fastapi import Request
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _INITIALIZATION_LOCK_KEY = 0x59555849
 

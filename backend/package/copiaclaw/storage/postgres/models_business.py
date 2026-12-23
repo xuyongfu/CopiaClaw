@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta
 from typing import Any
 
+from copiaclaw.storage.minio.client import normalize_public_minio_url
+from copiaclaw.utils.datetime_utils import duration_ms, format_utc_datetime, utc_now_naive
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -23,8 +25,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, relationship
-from copiaclaw.storage.minio.client import normalize_public_minio_url
-from copiaclaw.utils.datetime_utils import duration_ms, format_utc_datetime, utc_now_naive
 
 Base = declarative_base()
 

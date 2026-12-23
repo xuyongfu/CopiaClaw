@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import HTTPException
-from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
 from copiaclaw.repositories.project_repository import ProjectRepository
 from copiaclaw.storage.postgres.models_business import Project
 from copiaclaw.utils.datetime_utils import utc_now_naive
 from copiaclaw.workspace.paths import allocate_default_user_workdir_path, normalize_workdir_path
 from copiaclaw.workspace.workdir import Workdir
+from fastapi import HTTPException
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 MAX_PROJECT_NAME_LENGTH = 255
 

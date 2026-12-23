@@ -13,10 +13,6 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import HTTPException
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.repositories.agent_run_repository import AgentRunRepository
 from copiaclaw.repositories.agent_run_request_repository import AgentRunRequestRepository
 from copiaclaw.repositories.conversation_repository import ConversationRepository
@@ -42,6 +38,10 @@ from copiaclaw.utils.sse_utils import (
     format_sse,
 )
 from copiaclaw.workspace.paths import ensure_bound_user_workdir
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 SUPPORTED_QUEUE_POLICIES = ("enqueue", "reject", "steer")
 NOT_IMPLEMENTED_QUEUE_POLICIES = ("guided", "bridge")

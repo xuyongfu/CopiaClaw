@@ -37,35 +37,52 @@ jobs:
   # 构建工作
   build:
     runs-on: ubuntu-latest
+    outputs:
+      docs_site: ${{ steps.detect_docs.outputs.present }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0 # 如果未启用 lastUpdated，则不需要
+      - name: Detect VitePress docs site
+        id: detect_docs
+        run: |
+          if [ -f docs/package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No VitePress docs site found; skipping Pages build and deploy."
+          fi
       - name: Setup Node
+        if: steps.detect_docs.outputs.present == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Setup pnpm
+        if: steps.detect_docs.outputs.present == 'true'
         uses: pnpm/action-setup@v6
         with:
           version: 11.24.0
       - name: Setup Pages
+        if: steps.detect_docs.outputs.present == 'true'
         uses: actions/configure-pages@v6
       - name: Install dependencies
+        if: steps.detect_docs.outputs.present == 'true'
         run: pnpm install --frozen-lockfile
         working-directory: docs
       - name: Build with VitePress
+        if: steps.detect_docs.outputs.present == 'true'
         run: pnpm run build
         working-directory: docs
       - name: Upload artifact
+        if: steps.detect_docs.outputs.present == 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: docs/.vitepress/dist
 
   # 部署工作
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.outputs.docs_site == 'true'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

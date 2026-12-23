@@ -1,5 +1,6 @@
 """PostgreSQL 知识库模型 - KnowledgeBase、KnowledgeFile、评估相关表"""
 
+from copiaclaw.utils.datetime_utils import utc_now
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -16,7 +17,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base
-from copiaclaw.utils.datetime_utils import utc_now
 
 Base = declarative_base()
 JSON_VALUE = JSON().with_variant(JSONB, "postgresql")

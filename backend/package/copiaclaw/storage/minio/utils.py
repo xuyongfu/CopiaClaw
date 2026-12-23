@@ -8,9 +8,9 @@ import uuid
 import warnings
 from io import BytesIO
 
+from copiaclaw.utils.upload_utils import read_upload_with_limit
 from fastapi import UploadFile
 from PIL import Image, UnidentifiedImageError
-from copiaclaw.utils.upload_utils import read_upload_with_limit
 
 from .client import aupload_file_to_minio
 

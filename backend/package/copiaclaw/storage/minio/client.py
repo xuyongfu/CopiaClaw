@@ -12,8 +12,8 @@ from datetime import timedelta
 from io import BytesIO
 from urllib.parse import quote, urlsplit
 
-from urllib3 import BaseHTTPResponse
 from copiaclaw.utils import logger
+from urllib3 import BaseHTTPResponse
 
 from minio import Minio
 from minio.error import S3Error

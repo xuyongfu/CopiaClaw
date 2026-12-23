@@ -9,7 +9,6 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from sqlalchemy import text
 from copiaclaw.services.run_queue_service import (
     WORKER_HEALTH_KEY,
     WORKER_HEALTH_MAX_TTL_MS,
@@ -22,6 +21,7 @@ from copiaclaw.services.task_queue_service import (
     TASK_RECONCILIATION_HEALTH_TTL_SECONDS,
 )
 from copiaclaw.storage.postgres.manager import pg_manager
+from sqlalchemy import text
 
 READINESS_PROBE_TIMEOUT_SECONDS = float(os.getenv("READINESS_PROBE_TIMEOUT_SECONDS", "2"))
 READINESS_CACHE_TTL_SECONDS = float(os.getenv("READINESS_CACHE_TTL_SECONDS", "1"))

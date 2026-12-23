@@ -4,10 +4,6 @@ import json
 import os
 from contextlib import asynccontextmanager
 
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from psycopg_pool import AsyncConnectionPool
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from copiaclaw.config import get_int_env
 from copiaclaw.storage.postgres.models_business import (
     AGENT_RUN_SHAPE_CONSTRAINT_NAME,
@@ -20,6 +16,10 @@ from copiaclaw.storage.postgres.models_business import Base as BusinessBase
 from copiaclaw.storage.postgres.models_knowledge import Base as KnowledgeBase
 from copiaclaw.utils import logger
 from copiaclaw.utils.singleton import SingletonMeta
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg_pool import AsyncConnectionPool
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
 BUSINESS_SCHEMA_VERSION = 7

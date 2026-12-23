@@ -9,9 +9,6 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from fastapi import HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
-from starlette.background import BackgroundTask
 from copiaclaw.agents.backends.paths import is_runtime_path, runtime_path_for_workdir_scope
 from copiaclaw.services.file_preview import render_file_preview
 from copiaclaw.services.workdir_service import AuthorizedWorkdir, resolve_authorized_workdir
@@ -23,6 +20,9 @@ from copiaclaw.utils.filepreview import (
 )
 from copiaclaw.utils.upload_utils import write_upload_to_path
 from copiaclaw.workspace.errors import FileTransferLimitError
+from fastapi import HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 SEARCH_MAX_RESULTS = 100
 SEARCH_MAX_DIRECTORIES = 600

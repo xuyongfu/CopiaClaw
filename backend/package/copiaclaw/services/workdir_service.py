@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fastapi import HTTPException
 from copiaclaw.repositories.conversation_repository import ConversationRepository
 from copiaclaw.repositories.project_repository import ProjectRepository
 from copiaclaw.storage.postgres.models_business import Conversation, Project
 from copiaclaw.workspace.paths import ensure_bound_user_workdir
 from copiaclaw.workspace.workdir import Workdir
+from fastapi import HTTPException
 
 
 @dataclass(frozen=True, slots=True)

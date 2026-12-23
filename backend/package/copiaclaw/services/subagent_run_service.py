@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import copiaclaw.services.agent_run_service as agent_run_service
-from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.agents.tool_approval import DEFAULT_TOOL_APPROVAL_MODE
 from copiaclaw.repositories.agent_run_repository import AgentRunRepository
 from copiaclaw.repositories.conversation_repository import ConversationRepository
@@ -26,6 +24,8 @@ from copiaclaw.services.input_message_service import AgentRunInputMessage
 from copiaclaw.storage.postgres.models_business import Agent, AgentRun, SubagentThread
 from copiaclaw.utils.datetime_utils import format_utc_datetime
 from copiaclaw.utils.hash_utils import hash_id, subagent_child_thread_id
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True)

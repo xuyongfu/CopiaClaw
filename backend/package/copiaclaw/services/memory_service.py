@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 
-from sqlalchemy import text
 from copiaclaw.config.user import UserConfig
 from copiaclaw.repositories.agent_run_repository import AgentRunRepository
 from copiaclaw.repositories.conversation_repository import ConversationRepository
 from copiaclaw.storage.postgres.manager import pg_manager
 from copiaclaw.workspace.filesystem import Workspace
+from sqlalchemy import text
 
 MEMORY_PATH = "/agents/MEMORY.md"
 MEMORY_PROMPT_MAX_BYTES = 24 * 1024

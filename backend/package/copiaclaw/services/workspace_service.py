@@ -2,6 +2,7 @@
 
 所有用户路径先规整为工作区虚拟路径，再由 Workspace 的 no-follow 授权边界校验。
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -11,9 +12,6 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from fastapi import HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
-from starlette.background import BackgroundTask
 from copiaclaw.agents.backends.paths import runtime_user_data_path
 from copiaclaw.repositories.project_repository import ProjectRepository
 from copiaclaw.services.file_preview import render_file_preview
@@ -32,6 +30,9 @@ from copiaclaw.workspace.filesystem import Workspace
 from copiaclaw.workspace.paths import (
     ensure_user_workspace,
 )
+from fastapi import HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 EDITABLE_WORKSPACE_SUFFIXES = {".md", ".markdown", ".mdx", ".txt"}
 MAX_WORKSPACE_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_BYTES
@@ -317,7 +318,9 @@ async def download_workspace_file(*, path: str, current_user: User) -> FileRespo
     file_name = PurePosixPath(workspace_path).name or "download"
     media_type = detect_media_type(file_name)
     headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_name)}"}
-    descriptor, temp_path = tempfile.mkstemp(prefix="copiaclaw-workspace-download-", suffix=PurePosixPath(file_name).suffix)
+    descriptor, temp_path = tempfile.mkstemp(
+        prefix="copiaclaw-workspace-download-", suffix=PurePosixPath(file_name).suffix
+    )
     os.close(descriptor)
     try:
         await asyncio.to_thread(

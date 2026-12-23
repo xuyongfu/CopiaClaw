@@ -12,8 +12,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from arq.worker import RetryJob, func
-from sqlalchemy import select, text
-from sqlalchemy.exc import OperationalError
 from copiaclaw.agents.backends.paths import runtime_workdir_path
 from copiaclaw.agents.backends.sandbox.provider import get_sandbox_provider
 from copiaclaw.agents.callbacks.model_request_timing import FirstModelRequestRecorder
@@ -63,6 +61,8 @@ from copiaclaw.utils.auth_utils import AuthUtils
 from copiaclaw.utils.datetime_utils import utc_now_naive
 from copiaclaw.utils.logging_config import logger
 from copiaclaw.utils.thread_utils import extract_thread_id
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 
 LOADING_FLUSH_INTERVAL_MS = 100
 LOADING_FLUSH_MAX_CHARS = 512
@@ -142,6 +142,7 @@ async def _validate_run_workdir_binding(run: AgentRun) -> AuthorizedWorkdir:
 @dataclass(frozen=True)
 class TerminalTransition:
     """一次终态转换的结果：持久化后的状态与本次是否实际发生转换。"""
+
     status: str | None
     changed: bool
 
@@ -153,6 +154,7 @@ class RunContext:
     持有 cancel_event 及后台取消轮询、持久取消轮询与心跳任务；取消或 lease
     丢失（lease_lost）都会置位 cancel_event，生命周期由 start/close 管理。
     """
+
     run_id: str
     worker_id: str
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -250,6 +252,7 @@ _ALL_THREADS = object()
 @dataclass
 class _ThreadBuffer:
     """ChunkedEventWriter 按线程维护的事件缓冲：待发 items、估算字符数与上次刷新时间。"""
+
     items: list[dict] = field(default_factory=list)
     chars: int = 0
     last_flush: float = field(default_factory=time.monotonic)
@@ -261,6 +264,7 @@ class ChunkedEventWriter:
     ``thread_buffers`` 以目标 thread_id 为键；工具调用 chunk 立即刷新。
     发布为 best-effort，失败只告警不阻断主流程。
     """
+
     def __init__(self, run_id: str, thread_id: str | None, interval_ms: int = 100, max_chars: int = 512):
         """初始化默认线程、刷新阈值与空线程缓冲表。"""
         self.run_id = run_id
@@ -737,7 +741,11 @@ def _map_chunk_to_run_event(chunk: dict) -> tuple[str, dict]:
     if status == "loading":
         return "messages", {"chunk": chunk}
     if status == "agent_state":
-        return "custom", {"name": "copiaclaw.agent_state", "chunk": chunk, "agent_state": chunk.get("agent_state") or {}}
+        return "custom", {
+            "name": "copiaclaw.agent_state",
+            "chunk": chunk,
+            "agent_state": chunk.get("agent_state") or {},
+        }
     if status in {"ask_user_question_required", "human_approval_required", "interrupted"}:
         reason = "human_approval" if status == "human_approval_required" else status
         return "interrupt", {"reason": reason, "chunk": chunk}
@@ -1650,6 +1658,7 @@ async def _worker_shutdown(ctx):
 
 class WorkerSettings:
     """ARQ worker 运行配置：注册任务、并发与超时、重试策略及启停钩子。"""
+
     functions = [
         process_agent_run,
         func(process_task, timeout=TASKER_DEFAULT_TIMEOUT_SECONDS + 30),

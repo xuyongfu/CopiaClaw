@@ -17,8 +17,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from typing import Any, Literal
 
-from langchain.messages import AIMessage, AIMessageChunk, HumanMessage
-from langgraph.types import Command
 from copiaclaw.agents.backends.paths import runtime_workdir_path
 from copiaclaw.agents.base import _json_safe
 from copiaclaw.agents.buildin import agent_manager
@@ -55,6 +53,8 @@ from copiaclaw.utils.question_utils import (
 )
 from copiaclaw.utils.thread_utils import extract_thread_id as _metadata_thread_id
 from copiaclaw.workspace.paths import ensure_bound_user_workdir
+from langchain.messages import AIMessage, AIMessageChunk, HumanMessage
+from langgraph.types import Command
 
 
 def _with_attachment_context(message: HumanMessage, attachments: list[dict]) -> HumanMessage:

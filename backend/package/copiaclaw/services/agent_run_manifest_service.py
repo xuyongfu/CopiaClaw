@@ -14,14 +14,14 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.agents.buildin import agent_manager
 from copiaclaw.agents.context import normalize_agent_context_config
 from copiaclaw.agents.skills.runtime import resolve_runtime_skills_for_context
 from copiaclaw.agents.skills.service import PERSONAL_SKILL_SOURCE_TYPE
 from copiaclaw.repositories.agent_repository import AgentRepository
 from copiaclaw.storage.postgres.models_business import AgentRun, Skill, User
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 MANIFEST_SCHEMA_VERSION = 1
 # 直接进入 manifest 的关键 limit 字段；未列出的 context 字段只以 config_digest 形式存在。

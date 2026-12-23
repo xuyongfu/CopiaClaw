@@ -8,9 +8,6 @@ import os
 import tempfile
 from pathlib import PurePosixPath
 
-from fastapi import HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
-from starlette.background import BackgroundTask
 from copiaclaw.agents.backends.paths import (
     VIRTUAL_PATH_PREFIX,
     VIRTUAL_SKILLS_PATH,
@@ -30,6 +27,9 @@ from copiaclaw.utils.filepreview import (
 )
 from copiaclaw.utils.paths import open_regular_file_fd
 from copiaclaw.workspace.errors import FileTransferLimitError
+from fastapi import HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 
 MAX_ARTIFACT_DOWNLOAD_BYTES = 1024 * 1024 * 1024
 MAX_SAVED_ARTIFACT_NAME_ATTEMPTS = 1000

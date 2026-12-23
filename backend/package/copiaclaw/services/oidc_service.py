@@ -12,17 +12,17 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import HTTPException, Request, status
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from copiaclaw.repositories.user_repository import UserRepository
 from copiaclaw.services.operation_log_service import log_operation
 from copiaclaw.storage.postgres.models_business import Department, User
 from copiaclaw.utils.auth_utils import AuthUtils
 from copiaclaw.utils.datetime_utils import utc_now_naive
 from copiaclaw.utils.logging_config import logger
+from fastapi import HTTPException, Request, status
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 # 前端 OIDC 回调路由路径（与 web/src/router/index.js 中的路由保持一致）
 FRONTEND_CALLBACK_PATH = "/auth/oidc/callback"

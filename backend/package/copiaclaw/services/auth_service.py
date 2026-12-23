@@ -10,8 +10,6 @@ import string
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.repositories.api_key_repository import (
     APIKeyDepartmentConflict,
     APIKeyIdempotencyConflict,
@@ -21,6 +19,8 @@ from copiaclaw.repositories.api_key_repository import (
 from copiaclaw.storage.postgres.models_business import APIKey, CLIAuthSession, Department, User
 from copiaclaw.utils.auth_utils import AuthUtils
 from copiaclaw.utils.datetime_utils import utc_now_naive
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 CLI_AUTH_SESSION_TTL_SECONDS = 10 * 60
 CLI_AUTH_POLL_INTERVAL_SECONDS = 2

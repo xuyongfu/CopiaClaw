@@ -5,9 +5,9 @@ from __future__ import annotations
 import io
 from urllib.parse import quote
 
-from fastapi.responses import StreamingResponse
 from copiaclaw.utils.filepreview import PreviewResult
 from copiaclaw.workspace.preview import preview_workspace_file
+from fastapi.responses import StreamingResponse
 
 
 async def render_file_preview(

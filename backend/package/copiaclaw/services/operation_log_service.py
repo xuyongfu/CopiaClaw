@@ -4,9 +4,9 @@
 向上传播，从而阻止业务事务提交。
 """
 
+from copiaclaw.storage.postgres.models_business import OperationLog
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from copiaclaw.storage.postgres.models_business import OperationLog
 
 
 async def log_operation(

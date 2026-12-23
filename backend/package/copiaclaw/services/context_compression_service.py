@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.agents.backends import create_agent_composite_backend
 from copiaclaw.agents.backends.paths import runtime_workdir_path
 from copiaclaw.agents.backends.sandbox import ProvisionerSandboxBackend, get_sandbox_provider
@@ -28,6 +26,8 @@ from copiaclaw.services.agent_run_service import resolve_agent_run_model_spec
 from copiaclaw.services.workdir_service import ensure_conversation_workdir_available
 from copiaclaw.storage.postgres.models_business import User
 from copiaclaw.utils.logging_config import logger
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def compress_thread_context(

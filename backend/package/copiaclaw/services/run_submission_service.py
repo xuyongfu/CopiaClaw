@@ -10,9 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.agents.buildin import agent_manager
 from copiaclaw.repositories.agent_repository import AgentRepository
 from copiaclaw.repositories.agent_run_repository import AgentRunRepository
@@ -24,6 +21,9 @@ from copiaclaw.services.input_message_service import AgentRunInputMessage
 from copiaclaw.services.project_service import create_implicit_project
 from copiaclaw.services.workdir_service import resolve_conversation_workdir_binding
 from copiaclaw.storage.postgres.models_business import User
+from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass(frozen=True)

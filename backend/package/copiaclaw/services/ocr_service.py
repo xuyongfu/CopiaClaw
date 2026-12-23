@@ -6,7 +6,6 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.config.options import (
     mineru_ocr_host_opts,
     mineru_official_api_opts,
@@ -17,6 +16,7 @@ from copiaclaw.config.options import (
 from copiaclaw.knowledge.parser.capabilities import OCR_FILE_EXTENSIONS, PARSER_CAPABILITIES, get_parser_capability
 from copiaclaw.knowledge.parser.factory import DocumentProcessorFactory
 from copiaclaw.models.providers.service import get_model_provider_by_id, resolve_api_key
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def get_ocr_options(db: AsyncSession | None = None) -> dict[str, Any]:

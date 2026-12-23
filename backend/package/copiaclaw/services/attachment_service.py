@@ -12,8 +12,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import HTTPException, UploadFile
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.agents.backends.paths import runtime_path_for_workdir_scope, workdir_scope_from_runtime_path
 from copiaclaw.config.options import system_options
 from copiaclaw.knowledge.parser.capabilities import (
@@ -28,6 +26,8 @@ from copiaclaw.storage.minio import StorageError, get_minio_client
 from copiaclaw.utils.datetime_utils import utc_isoformat
 from copiaclaw.utils.logging_config import logger
 from copiaclaw.utils.upload_utils import read_upload_with_limit
+from fastapi import HTTPException, UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
 
 ATTACHMENT_ALLOWED_EXTENSIONS: tuple[str, ...] = ()
 MAX_ATTACHMENT_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB

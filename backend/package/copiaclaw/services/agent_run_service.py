@@ -22,10 +22,6 @@ from random import uniform
 from time import monotonic
 from typing import Any, Literal
 
-from fastapi import HTTPException
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 from copiaclaw.agents.buildin import agent_manager
 from copiaclaw.agents.tool_approval import DEFAULT_TOOL_APPROVAL_MODE, normalize_tool_approval_mode
 from copiaclaw.config.options import system_options
@@ -59,6 +55,10 @@ from copiaclaw.utils.sse_utils import (
     format_heartbeat,
     format_sse,
 )
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 RUN_PROGRESS_RECENT_EVENT_SCAN_LIMIT = 100
 RUN_PROGRESS_MESSAGE_LIMIT = 3
