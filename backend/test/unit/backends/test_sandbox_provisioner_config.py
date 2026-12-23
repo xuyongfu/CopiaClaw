@@ -1161,17 +1161,17 @@ def test_kubernetes_workdir_contract_uses_user_workspace_subpath(monkeypatch):
     assert init.command == ["python", "-c"]
     assert "os.O_NOFOLLOW" in init.args[0]
     assert "('projects', '11111111-1111-4111-8111-111111111111')" in init.args[0]
-    assert "MARKER_DIR = '.v072-runtime-identity'" in init.args[0]
+    assert "MARKER_DIR" not in init.args[0]
+    assert "os.listdir" not in init.args[0]
     assert "os.mkdir(part, 0o700" in init.args[0]
     assert "os.fchmod(fd, 0o700)" in init.args[0]
-    assert "follow_symlinks=False" in init.args[0]
     assert "'uploads'" not in init.args[0]
     assert "'outputs'" not in init.args[0]
     compile(init.args[0], "<kubernetes-storage-init>", "exec")
 
 
-def test_kubernetes_storage_init_migrates_only_real_entries(tmp_path, monkeypatch):
-    """验证存储初始化脚本只收紧真实文件权限、保留符号链接与外部目录，并创建权威 workdir、技能投影与运行身份标记。"""
+def test_kubernetes_storage_init_initializes_only_target_directories_without_recursion(tmp_path, monkeypatch):
+    """验证 K8s 初始化只修正目标目录本身，不递归改写其中的业务文件、符号链接或外部目录。"""
     monkeypatch.setenv("PROVISIONER_BACKEND", "memory")
     module = _load_module()
     user_data = tmp_path / "user-data"
@@ -1184,6 +1184,9 @@ def test_kubernetes_storage_init_migrates_only_real_entries(tmp_path, monkeypatc
     document = workspace / "old.txt"
     document.write_text("old", encoding="utf-8")
     document.chmod(0o666)
+    nested = workspace / "nested"
+    nested.mkdir()
+    nested.chmod(0o755)
     outside = tmp_path / "outside"
     outside.mkdir()
     outside.chmod(0o755)
@@ -1195,13 +1198,17 @@ def test_kubernetes_storage_init_migrates_only_real_entries(tmp_path, monkeypatc
 
     exec(compile(script, "<kubernetes-storage-init>", "exec"), {})
 
-    assert document.stat().st_mode & 0o777 == 0o600
+    assert document.stat().st_mode & 0o777 == 0o666
+    assert nested.stat().st_mode & 0o777 == 0o755
     assert (workspace / "linked").is_symlink()
     assert outside.stat().st_mode & 0o777 == 0o755
+    assert workspace.stat().st_mode & 0o777 == 0o700
     assert (workspace / "projects/11111111-1111-4111-8111-111111111111").is_dir()
-    assert (skills_data / "skill-projections/user-1").is_dir()
-    assert (user_data / ".v072-runtime-identity/workspace-user-1").exists()
-    assert (skills_data / ".v072-runtime-identity/skills-user-1").exists()
+    skills_projection = skills_data / "skill-projections/user-1"
+    assert skills_projection.is_dir()
+    assert skills_projection.stat().st_mode & 0o777 == 0o700
+    assert not (user_data / ".runtime-storage-init").exists()
+    assert not (skills_data / ".runtime-storage-init").exists()
 
 
 def test_kubernetes_storage_init_rejects_missing_authoritative_workdir(tmp_path, monkeypatch):
@@ -1904,207 +1911,6 @@ def test_kubernetes_inventory_includes_pod_without_service_and_fails_closed(
     with pytest.raises(ApiException, match="inventory unavailable"):
         backend.list()
 
-
-def test_quiesce_waits_for_authoritative_inventory_and_blocks_new_creates(
-    monkeypatch,
-):
-    """删除请求返回后仍须看到权威 inventory 归零，且窗口内不得创建新 runtime。"""
-    monkeypatch.setenv("PROVISIONER_BACKEND", "memory")
-    module = _load_module()
-    record = module.SandboxRecord(
-        sandbox_id="sandbox-1",
-        sandbox_url="",
-        status="Terminating",
-        generation="generation-1",
-    )
-
-    class FakeBackend:
-        """提供多轮 inventory 与删除记录的替身后端。"""
-        inventories = iter(([record], [record], []))
-
-        def __init__(self):
-            """初始化删除记录。"""
-            self.deletes = []
-
-        def list(self):
-            """依次返回预设 inventory 快照。"""
-            return next(self.inventories)
-
-        def delete(self, sandbox_id, *, expected_generation=None):
-            """记录删除的 sandbox ID 与期望 generation。"""
-            self.deletes.append((sandbox_id, expected_generation))
-
-    backend = FakeBackend()
-    gate = module.SandboxQuiescenceGate()
-    monkeypatch.setattr(module, "backend_impl", backend)
-    monkeypatch.setattr(module, "sandbox_quiescence_gate", gate)
-    monkeypatch.setattr(module, "sandbox_operation_pins", module.SandboxOperationPins())
-    monkeypatch.setattr(module.idle_reaper, "forget", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
-
-    response = module.quiesce_sandboxes(timeout_seconds=1)
-
-    assert response == module.QuiesceSandboxesResponse(ok=True, deleted=1)
-    assert backend.deletes == [
-        ("sandbox-1", "generation-1"),
-        ("sandbox-1", "generation-1"),
-    ]
-    with pytest.raises(module.HTTPException) as exc_info:
-        module.create_sandbox(
-            module.CreateSandboxRequest(
-                sandbox_id="new-sandbox",
-                thread_id="thread-1",
-                uid="user-1",
-            )
-        )
-    assert exc_info.value.status_code == 503
-
-
-def test_quiesce_deletes_large_inventory_with_configured_parallelism(monkeypatch):
-    """全局静默必须并行清理 100 个 runtime，不能串行耗尽迁移 deadline。"""
-    monkeypatch.setenv("PROVISIONER_BACKEND", "memory")
-    monkeypatch.setenv("SANDBOX_DELETE_CONCURRENCY", "32")
-    module = _load_module()
-    records = {
-        f"sandbox-{index}": module.SandboxRecord(
-            sandbox_id=f"sandbox-{index}",
-            sandbox_url="",
-            status="running",
-            generation=f"generation-{index}",
-        )
-        for index in range(100)
-    }
-    state_lock = threading.Lock()
-    release_deletes = threading.Event()
-    capacity_reached = threading.Event()
-    active_deletes = 0
-    peak_deletes = 0
-
-    class FakeBackend:
-        """维护可清空记录集合并记录并发删除的后端替身。"""
-        def list(self):
-            """在线程锁下复制当前记录列表。"""
-            with state_lock:
-                return list(records.values())
-
-        def delete(self, sandbox_id, *, expected_generation=None):
-            """断言 generation 匹配、统计并发峰值后阻塞并在释放后移除记录。"""
-            nonlocal active_deletes, peak_deletes
-            with state_lock:
-                assert records[sandbox_id].generation == expected_generation
-                active_deletes += 1
-                peak_deletes = max(peak_deletes, active_deletes)
-                if active_deletes == 32:
-                    capacity_reached.set()
-            assert release_deletes.wait(timeout=2)
-            with state_lock:
-                records.pop(sandbox_id)
-                active_deletes -= 1
-
-    monkeypatch.setattr(module, "backend_impl", FakeBackend())
-    monkeypatch.setattr(module, "sandbox_quiescence_gate", module.SandboxQuiescenceGate())
-    monkeypatch.setattr(module, "sandbox_operation_pins", module.SandboxOperationPins())
-    monkeypatch.setattr(module.idle_reaper, "forget", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
-    result = {}
-
-    def quiesce():
-        """在后台线程调用 quiesce_sandboxes 并保存响应。"""
-        result["response"] = module.quiesce_sandboxes(timeout_seconds=2)
-
-    thread = threading.Thread(target=quiesce)
-    thread.start()
-    try:
-        assert capacity_reached.wait(timeout=1)
-        assert peak_deletes == 32
-    finally:
-        release_deletes.set()
-    thread.join(timeout=2)
-
-    assert not thread.is_alive()
-    assert result["response"] == module.QuiesceSandboxesResponse(ok=True, deleted=100)
-
-
-def test_quiesce_large_inventory_honors_delete_deadline(monkeypatch):
-    """100 个阻塞删除必须按 deadline 返回，不能串行等待全部 stop。"""
-    monkeypatch.setenv("PROVISIONER_BACKEND", "memory")
-    monkeypatch.setenv("SANDBOX_DELETE_CONCURRENCY", "32")
-    module = _load_module()
-    records = [
-        module.SandboxRecord(
-            sandbox_id=f"sandbox-{index}",
-            sandbox_url="",
-            status="running",
-            generation=f"generation-{index}",
-        )
-        for index in range(100)
-    ]
-    state_lock = threading.Lock()
-    release_deletes = threading.Event()
-    delete_started = threading.Event()
-    deletes_drained = threading.Event()
-    active_deletes = 0
-
-    class FakeBackend:
-        """模拟删除阻塞并统计活跃删除数的后端替身。"""
-        def delete(self, _sandbox_id, *, expected_generation=None):
-            """记录活跃删除并在释放事件前阻塞。"""
-            nonlocal active_deletes
-            assert expected_generation is not None
-            with state_lock:
-                active_deletes += 1
-                delete_started.set()
-            try:
-                assert release_deletes.wait(timeout=2)
-            finally:
-                with state_lock:
-                    active_deletes -= 1
-                    if active_deletes == 0:
-                        deletes_drained.set()
-
-    monkeypatch.setattr(module, "backend_impl", FakeBackend())
-    monkeypatch.setattr(module, "sandbox_operation_pins", module.SandboxOperationPins())
-    monkeypatch.setattr(module.idle_reaper, "forget", lambda *_args, **_kwargs: None)
-
-    started_at = module.time.monotonic()
-    try:
-        with pytest.raises(module.SandboxQuiesceTimeoutError):
-            module._delete_sandbox_records_for_quiescence(
-                records,
-                timeout_seconds=0.05,
-            )
-    finally:
-        release_deletes.set()
-
-    assert delete_started.is_set()
-    assert module.time.monotonic() - started_at < 0.5
-    assert deletes_drained.wait(timeout=1)
-
-
-def test_quiescence_gate_waits_for_create_already_in_flight():
-    """停机栅栏必须排空先进入的 create，避免判空后又出现新 generation。"""
-    module = _load_module()
-    gate = module.SandboxQuiescenceGate()
-    gate.acquire_create()
-    entered = threading.Event()
-    finished = threading.Event()
-
-    def begin_quiescence():
-        """标记已进入静默栅栏等待并在完成后设置 finished。"""
-        entered.set()
-        gate.begin()
-        finished.set()
-
-    thread = threading.Thread(target=begin_quiescence)
-    thread.start()
-    assert entered.wait(timeout=1)
-    assert not finished.wait(timeout=0.05)
-    gate.release_create()
-    assert finished.wait(timeout=1)
-    thread.join(timeout=1)
-
-    with pytest.raises(RuntimeError, match="quiescing"):
-        gate.acquire_create()
 
 def test_memory_backend_validates_identity_and_storage_mode(monkeypatch):
     """内存后端必须校验线程、uid 与存储模式，不能忽略身份参数复用旧记录。"""

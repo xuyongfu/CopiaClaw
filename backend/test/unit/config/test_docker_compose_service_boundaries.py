@@ -1,18 +1,18 @@
-"""校验 shipping Compose 与部署脚本的服务边界契约。
+"""校验 shipping Compose 与部署边界的服务契约。
 
 覆盖 API/worker 挂载与运行目录隔离、Redis/Postgres 连接容量预算、镜像运行身份与 umask、
-一次性存储迁移的 gate 与 quiesce 顺序，以及各负控 guard 对已删除配置的拒绝能力。
+当前版本存储初始化的 gate，以及各负控 guard 对已删除配置的拒绝能力。
 """
 from copy import deepcopy
 import os
 from pathlib import Path
-import subprocess
 
 import pytest
 import yaml
 
 
 FORBIDDEN_API_WORKER_TARGETS = frozenset({"/app/checkpoints", "/app/models", "/app/saves", "/var/run/docker.sock"})
+FORBIDDEN_LEGACY_STORAGE_TARGETS = frozenset({"/app/legacy-saves", "/app/legacy-projects"})
 REQUIRED_STORAGE_TARGETS = {
     "api": frozenset({"/app/user-data", "/app/skill-sources", "/app/skill-projections"}),
     "worker": frozenset({"/app/user-data", "/app/skill-sources", "/app/skill-projections"}),
@@ -50,7 +50,7 @@ WORKSPACE_PERMISSION_OWNER_PATHS = (
     "backend/package/copiaclaw/workspace/paths.py",
     "backend/package/copiaclaw/workspace/filesystem.py",
     "backend/package/copiaclaw/services/workspace_service.py",
-    "backend/package/copiaclaw/storage_migrations/v071_workdirs.py",
+    "backend/package/copiaclaw/storage_bootstrap.py",
     "docker/sandbox_provisioner/app.py",
 )
 LEGACY_WORKSPACE_PERMISSION_MARKERS = frozenset(
@@ -112,6 +112,17 @@ def _forbidden_api_worker_env_keys(compose: dict) -> set[tuple[str, str]]:
         environment = compose["services"][service_name].get("environment") or {}
         for key in FORBIDDEN_API_WORKER_ENV_KEYS & environment.keys():
             violations.add((service_name, key))
+    return violations
+
+
+def _legacy_storage_mount_violations(compose: dict) -> set[tuple[str, str]]:
+    """识别重新引入的历史广域存储挂载目标。"""
+    violations: set[tuple[str, str]] = set()
+    for service_name, service in compose["services"].items():
+        for volume in service.get("volumes") or []:
+            target = _volume_target(volume)
+            if target in FORBIDDEN_LEGACY_STORAGE_TARGETS:
+                violations.add((service_name, target))
     return violations
 
 
@@ -195,8 +206,8 @@ def test_worker_user_data_mount_is_writable_for_personal_skill_install(filename:
 
 
 @pytest.mark.parametrize("filename", ["docker-compose.yml", "docker-compose.prod.yml"])
-def test_workspace_consumers_use_fixed_runtime_identity_after_root_migration(filename: str) -> None:
-    """普通文件 consumer 使用 1000:1000，只有一次性 migrator 保留 root。"""
+def test_workspace_consumers_use_fixed_runtime_identity_after_bootstrap(filename: str) -> None:
+    """普通文件 consumer 使用 1000:1000，只有 root 初始化进程保留 root。"""
     services = _load_compose(filename)["services"]
 
     assert services["api"]["user"] == "1000:1000"
@@ -229,54 +240,58 @@ def test_workspace_permission_guard_detects_reintroduced_world_writable_mode() -
 
 
 @pytest.mark.parametrize("filename", ["docker-compose.yml", "docker-compose.prod.yml"])
-def test_storage_migrator_gates_every_shipping_file_consumer(filename: str) -> None:
-    """文件 consumer 只能在一次性迁移成功后启动。"""
+def test_storage_bootstrap_gates_every_shipping_file_consumer(filename: str) -> None:
+    """文件 consumer 只能在当前版本初始化与 Schema 校验成功后启动。"""
     compose = _load_compose(filename)
     for service_name in ("api", "worker", "sandbox-provisioner"):
         dependency = compose["services"][service_name]["depends_on"]["storage-migrator"]
         assert dependency["condition"] == "service_completed_successfully"
     migrator = compose["services"]["storage-migrator"]
-    assert "python -m copiaclaw.storage_migration" in migrator["command"]
+    assert "python -m copiaclaw.storage_bootstrap" in migrator["command"]
     migrator_targets = {_volume_target(volume) for volume in migrator.get("volumes") or []}
-    assert "/app/legacy-saves" in migrator_targets
-    assert "/app/legacy-projects" not in migrator_targets
+    assert REQUIRED_STORAGE_TARGETS["api"] <= migrator_targets
+    assert _legacy_storage_mount_violations(compose) == set()
     assert "/app/checkpoints" not in migrator_targets
-    assert "COPIACLAW_LEGACY_PROJECTS_DIR" not in (migrator.get("environment") or {})
+    environment = migrator.get("environment") or {}
+    assert "COPIACLAW_LEGACY_STORAGE_DIR" not in environment
     assert "minio" not in (migrator.get("depends_on") or {})
 
 
-def test_storage_migration_script_quiesces_runtime_before_issuing_proof() -> None:
-    """升级入口必须先停写入者和动态 Sandbox，再运行破坏性迁移。"""
-    script = _project_root() / "scripts" / "migrate-storage.sh"
-    source = script.read_text()
+def test_compose_guard_detects_reintroduced_legacy_storage_mount():
+    """负控证明重新引入 legacy-saves 挂载时会在正确服务与目标上失败。"""
+    compose = deepcopy(_load_compose("docker-compose.yml"))
+    compose["services"]["storage-migrator"]["volumes"].append(
+        {
+            "type": "bind",
+            "source": "${COPIACLAW_STATE_DIR:-./docker/volumes}/copiaclaw",
+            "target": "/app/legacy-saves",
+        }
+    )
 
-    assert script.stat().st_mode & 0o100
-    assert source.index("stop api worker sandbox-provisioner") < source.index("/api/sandboxes/quiesce")
-    provisioner_stop = source.rindex("stop sandbox-provisioner")
-    assert source.index("/api/sandboxes/quiesce") < provisioner_stop
-    assert provisioner_stop < source.index("COPIACLAW_STORAGE_MIGRATION_QUIESCENCE_TOKEN")
-    assert 'compose=(docker compose "$@")' in source
-    assert "up -d --no-deps --build --wait sandbox-provisioner" in source
-    assert "mktemp" in source
-    assert '-v "$proof_file:/app/legacy-saves/.storage-migration-quiesced:ro"' in source
+    assert _legacy_storage_mount_violations(compose) == {("storage-migrator", "/app/legacy-saves")}
 
 
-def test_v071_options_migration_is_not_part_of_normal_startup() -> None:
-    """一次性配置迁移只能由 storage-migrator 装配。"""
+def test_legacy_storage_migrations_are_removed_and_bootstrap_owns_initialization() -> None:
+    """仓库不得保留旧迁移包或脚本；当前初始化只能由 storage-bootstrap 装配。"""
     root = _project_root()
-    migration_source = (root / "backend/package/copiaclaw/storage_migration.py").read_text()
+    assert not (root / "backend/package/copiaclaw/storage_migrations").exists()
+    assert not (root / "backend/package/copiaclaw/storage_migration.py").exists()
+    assert not (root / "scripts/migrate-storage.sh").exists()
+    bootstrap_source = (root / "backend/package/copiaclaw/storage_bootstrap.py").read_text()
     api_source = (root / "backend/server/utils/lifespan.py").read_text()
     worker_source = (root / "backend/package/copiaclaw/services/run_worker.py").read_text()
 
-    assert "migrate_system_options" in migration_source
-    assert "storage_migrations" not in api_source
-    assert "storage_migrations" not in worker_source
+    assert "storage_migrations" not in bootstrap_source
+    assert "create_business_tables(" in bootstrap_source
+    assert "record_schema_version(" in bootstrap_source
+    assert "storage_bootstrap" not in api_source
+    assert "storage_bootstrap" not in worker_source
 
 
 def test_runtime_processes_only_validate_schema_version() -> None:
     """API 与 worker 不得重新取得建表、DDL 收敛或 checkpoint setup ownership。"""
     root = _project_root()
-    migration_source = (root / "backend/package/copiaclaw/storage_migration.py").read_text()
+    bootstrap_source = (root / "backend/package/copiaclaw/storage_bootstrap.py").read_text()
     runtime_sources = {
         "api": (root / "backend/server/utils/lifespan.py").read_text(),
         "worker": (root / "backend/package/copiaclaw/services/run_worker.py").read_text(),
@@ -289,65 +304,10 @@ def test_runtime_processes_only_validate_schema_version() -> None:
         "setup_langgraph_checkpointer(",
     )
 
-    assert "require_current_schema(" in migration_source or "record_schema_version(" in migration_source
+    assert "require_current_schema(" in bootstrap_source or "record_schema_version(" in bootstrap_source
     for source in runtime_sources.values():
         assert "require_current_schema(" in source
         assert all(marker not in source for marker in ddl_markers)
-
-
-def test_storage_migration_script_recovers_stopped_production_deployment(
-    tmp_path: Path,
-) -> None:
-    """已 down 的生产部署也必须使用同一 Compose/env 选择器完成受控停机迁移。"""
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    command_log = tmp_path / "docker.log"
-    fake_docker = fake_bin / "docker"
-    fake_docker.write_text(
-        "#!/usr/bin/env bash\n"
-        'printf \'%s\\n\' "$*" >> "$FAKE_DOCKER_LOG"\n'
-        'if [[ " $* " == *" ps --status running --services "* ]]; then exit 0; fi\n'
-        "cat >/dev/null || true\n",
-        encoding="utf-8",
-    )
-    fake_docker.chmod(0o755)
-    env = {
-        **os.environ,
-        "FAKE_DOCKER_LOG": str(command_log),
-        "PATH": f"{fake_bin}:{os.environ['PATH']}",
-    }
-
-    result = subprocess.run(
-        [
-            "bash",
-            str(_project_root() / "scripts" / "migrate-storage.sh"),
-            "-f",
-            "docker-compose.prod.yml",
-            "--env-file",
-            ".env.prod",
-        ],
-        cwd=_project_root(),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
-    commands = command_log.read_text(encoding="utf-8").splitlines()
-    prefix = "compose -f docker-compose.prod.yml --env-file .env.prod "
-    assert commands
-    assert all(command.startswith(prefix) for command in commands)
-    assert any("up -d --no-deps --build --wait sandbox-provisioner" in command for command in commands)
-    assert any("exec -T sandbox-provisioner python -" in command for command in commands)
-    assert any(
-        "run --rm" in command
-        and "-v " in command
-        and ":/app/legacy-saves/.storage-migration-quiesced:ro" in command
-        and "-e COPIACLAW_STORAGE_MIGRATION_QUIESCENCE_TOKEN=" in command
-        for command in commands
-    )
 
 
 @pytest.mark.parametrize("filename", ["docker-compose.yml", "docker-compose.prod.yml"])

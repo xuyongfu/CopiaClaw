@@ -174,9 +174,6 @@ services:
     volumes:
       - ./backend/package:/app/package:ro
       - type: bind
-        source: ${COPIACLAW_STATE_DIR:-./docker/volumes}/copiaclaw
-        target: /app/legacy-saves
-      - type: bind
         source: ${COPIACLAW_STATE_DIR:-./docker/volumes}/copiaclaw/threads
         target: /app/user-data
       - type: bind
@@ -192,9 +189,8 @@ services:
     environment:
       <<: *api-worker-env
       COPIACLAW_RUNTIME_DIR: /app/runtime/storage-migrator
-      COPIACLAW_LEGACY_STORAGE_DIR: /app/legacy-saves
       COPIACLAW_USER_DATA_DIR: /app/user-data
-    command: uv run --no-sync --no-dev python -m copiaclaw.storage_migration
+    command: uv run --no-sync --no-dev python -m copiaclaw.storage_bootstrap
     restart: "no"
     depends_on:
       postgres:

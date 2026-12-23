@@ -2,7 +2,6 @@
 from pathlib import Path
 
 from copiaclaw.config import (
-    get_legacy_storage_dir,
     get_runtime_dir,
     get_skill_data_dir,
     get_skill_projection_dir,
@@ -18,16 +17,12 @@ def test_runtime_directory_uses_explicit_environment(monkeypatch, tmp_path: Path
     assert get_runtime_dir() == runtime_dir
 
 
-def test_runtime_directory_default_does_not_fall_back_to_save_dir(monkeypatch, tmp_path: Path):
-    """缺少配置时，可丢弃运行数据不得回落到持久保存目录。"""
-    save_dir = tmp_path / "saves"
-    monkeypatch.setenv("COPIACLAW_LEGACY_STORAGE_DIR", str(save_dir))
+def test_runtime_directory_default_uses_process_specific_temp_dir(monkeypatch):
+    """缺少配置时使用带进程号的可丢弃临时运行目录。"""
     monkeypatch.delenv("COPIACLAW_RUNTIME_DIR", raising=False)
 
     runtime_dir = get_runtime_dir()
 
-    assert runtime_dir != get_legacy_storage_dir()
-    assert save_dir not in runtime_dir.parents
     assert runtime_dir.name.startswith("copiaclaw-runtime-")
 
 
@@ -42,10 +37,8 @@ def test_skill_storage_directories_support_explicit_domain_mounts(monkeypatch, t
     assert get_skill_projection_dir() == projection_dir
 
 
-def test_storage_defaults_do_not_derive_from_legacy_save_dir(monkeypatch, tmp_path: Path):
-    """旧 storage 目录设置不影响用户数据、Skill 源与投影目录的相对默认值。"""
-    legacy_dir = tmp_path / "legacy-saves"
-    monkeypatch.setenv("COPIACLAW_LEGACY_STORAGE_DIR", str(legacy_dir))
+def test_storage_defaults_use_relative_runtime_domains(monkeypatch):
+    """用户数据、Skill 源与投影目录默认使用各自独立的相对存储域。"""
     monkeypatch.delenv("COPIACLAW_USER_DATA_DIR", raising=False)
     monkeypatch.delenv("COPIACLAW_SKILL_DATA_DIR", raising=False)
     monkeypatch.delenv("COPIACLAW_SKILL_PROJECTION_DIR", raising=False)

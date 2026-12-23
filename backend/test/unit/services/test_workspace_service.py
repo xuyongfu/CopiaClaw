@@ -441,8 +441,8 @@ async def test_search_workspace_files_matches_filenames(tmp_path: Path, monkeypa
     assert empty["entries"] == []
 
 
-def test_workspace_entry_preserves_v071_virtual_path_contract() -> None:
-    """验证目录条目的尾部斜杠与 /home/gem/user-data 虚拟路径契约保持 v1.0.0 兼容。"""
+def test_workspace_entry_preserves_virtual_path_contract() -> None:
+    """验证目录条目的尾部斜杠与 /home/gem/user-data 虚拟路径契约。"""
     metadata = {"is_dir": True, "size": 0, "modified_at": 0}
 
     root = svc._entry_from_metadata("/", metadata)

@@ -15,7 +15,6 @@ from copiaclaw.storage.postgres.models_business import (
     AGENT_RUN_TERMINAL_STATUSES,
     PROJECT_STATUS_CONSTRAINT_NAME,
     PROJECT_STATUS_CONSTRAINT_SQL,
-    UNVIEWED_RUN_MARKER,
 )
 from copiaclaw.storage.postgres.models_business import Base as BusinessBase
 from copiaclaw.storage.postgres.models_knowledge import Base as KnowledgeBase
@@ -35,7 +34,6 @@ AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
 AGENT_RUN_LANGFUSE_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS langfuse_trace_id VARCHAR(64)",
 )
-AGENT_RUN_CURSOR_SCHEMA_STATEMENTS = ("ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS last_event_id",)
 MESSAGE_AUDIT_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS messages ADD COLUMN IF NOT EXISTS operation_id VARCHAR(128)",
     "ALTER TABLE IF EXISTS messages ADD COLUMN IF NOT EXISTS started_at TIMESTAMP WITHOUT TIME ZONE",
@@ -44,7 +42,6 @@ MESSAGE_AUDIT_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS messages ADD COLUMN IF NOT EXISTS sequence BIGINT",
     "ALTER TABLE IF EXISTS messages ADD COLUMN IF NOT EXISTS execution_status VARCHAR(32)",
     "ALTER TABLE IF EXISTS messages ADD COLUMN IF NOT EXISTS usage JSONB",
-    "DROP INDEX IF EXISTS uq_messages_run_operation_id",
     (
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_run_role_operation_id "
         "ON messages(run_id, role, operation_id) WHERE operation_id IS NOT NULL"
@@ -139,8 +136,6 @@ WORKDIR_PATH_SCHEMA_STATEMENTS = (
         END IF;
     END $$
     """,
-    "ALTER TABLE IF EXISTS projects DROP CONSTRAINT IF EXISTS uq_projects_uid_workdir_path",
-    "ALTER TABLE IF EXISTS projects ALTER COLUMN name DROP NOT NULL",
     """
     DO $$
     BEGIN
@@ -168,14 +163,12 @@ WORKDIR_PATH_SCHEMA_STATEMENTS = (
             SELECT 1 FROM conversations
             WHERE project_id IS NULL
         ) THEN
-            RAISE EXCEPTION 'Conversation project_id requires storage-migrator cutover';
+            RAISE EXCEPTION 'Conversation project_id must not be NULL';
         END IF;
     END $$
     """,
     "ALTER TABLE IF EXISTS conversations ALTER COLUMN project_id SET NOT NULL",
     "CREATE INDEX IF NOT EXISTS ix_conversations_project_id ON conversations(project_id)",
-    "ALTER TABLE IF EXISTS conversations DROP CONSTRAINT IF EXISTS ck_conversations_workdir_binding",
-    "ALTER TABLE IF EXISTS conversations DROP COLUMN IF EXISTS workdir_path",
     """
     DO $$
     BEGIN
@@ -191,71 +184,13 @@ WORKDIR_PATH_SCHEMA_STATEMENTS = (
     END $$
     """,
 )
-V071_WORKDIR_CUTOVER_STATEMENTS = (
-    "ALTER TABLE IF EXISTS conversations ADD COLUMN IF NOT EXISTS project_id VARCHAR(64)",
-    """
-    WITH bindings AS (
-        SELECT
-            child.uid,
-            COALESCE(parent.thread_id, child.thread_id) AS owner_thread_id
-        FROM conversations AS child
-        LEFT JOIN subagent_threads AS relation ON relation.child_conversation_id = child.id
-        LEFT JOIN conversations AS parent ON parent.id = relation.parent_conversation_id
-    )
-    INSERT INTO projects (
-        id, uid, name, selection_status, workdir_path, directory_mode, idempotency_key, created_at, updated_at
-    )
-    SELECT DISTINCT
-        (md5('project:' || uid || ':' || owner_thread_id)::uuid)::text,
-        uid,
-        NULL,
-        'implicit',
-        'projects/' || (md5(uid || ':' || owner_thread_id)::uuid)::text,
-        'managed',
-        NULL,
-        timezone('utc', now()),
-        timezone('utc', now())
-    FROM bindings
-    ON CONFLICT (id) DO NOTHING
-    """,
-    """
-    UPDATE conversations AS child
-    SET project_id = (md5(
-        'project:' || owner.uid || ':' || owner.owner_thread_id
-    )::uuid)::text
-    FROM (
-        SELECT
-            current.id,
-            current.uid,
-            COALESCE(parent.thread_id, current.thread_id) AS owner_thread_id
-        FROM conversations AS current
-        LEFT JOIN subagent_threads AS relation ON relation.child_conversation_id = current.id
-        LEFT JOIN conversations AS parent ON parent.id = relation.parent_conversation_id
-    ) AS owner
-    WHERE child.id = owner.id
-      AND child.project_id IS NULL
-    """,
-    "ALTER TABLE IF EXISTS conversations ALTER COLUMN project_id SET NOT NULL",
-    "CREATE INDEX IF NOT EXISTS ix_conversations_project_id ON conversations(project_id)",
-)
 KNOWLEDGE_FILE_TASK_OWNER_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS knowledge_files ADD COLUMN IF NOT EXISTS processing_task_id VARCHAR(64)",
     "ALTER TABLE IF EXISTS knowledge_files ADD COLUMN IF NOT EXISTS processing_owner VARCHAR(128)",
     "CREATE INDEX IF NOT EXISTS ix_knowledge_files_processing_task_id ON knowledge_files(processing_task_id)",
-    """
-    UPDATE knowledge_files
-    SET status = CASE WHEN status = 'parsing' THEN 'error_parsing' ELSE 'error_indexing' END,
-        error_message = 'service_interrupted: 旧执行实例中断，处理结果未知，请重试',
-        processing_task_id = NULL,
-        processing_owner = NULL,
-        updated_at = timezone('utc', now())
-    WHERE status IN ('parsing', 'indexing')
-      AND processing_task_id IS NULL
-    """,
 )
 TASK_DURABLE_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS tasks ADD COLUMN IF NOT EXISTS handler_version INTEGER",
-    "UPDATE tasks SET handler_version = 0 WHERE handler_version IS NULL",
     "ALTER TABLE IF EXISTS tasks ALTER COLUMN handler_version SET DEFAULT 1",
     "ALTER TABLE IF EXISTS tasks ALTER COLUMN handler_version SET NOT NULL",
     "ALTER TABLE IF EXISTS tasks ADD COLUMN IF NOT EXISTS dedupe_key VARCHAR(64)",
@@ -264,7 +199,6 @@ TASK_DURABLE_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS tasks ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMP WITHOUT TIME ZONE",
     "ALTER TABLE IF EXISTS tasks ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMP WITHOUT TIME ZONE",
     "ALTER TABLE IF EXISTS tasks ADD COLUMN IF NOT EXISTS timeout_seconds DOUBLE PRECISION",
-    "UPDATE tasks SET timeout_seconds = 21600.0 WHERE timeout_seconds IS NULL",
     "ALTER TABLE IF EXISTS tasks ALTER COLUMN timeout_seconds SET DEFAULT 21600.0",
     "ALTER TABLE IF EXISTS tasks ALTER COLUMN timeout_seconds SET NOT NULL",
     "CREATE INDEX IF NOT EXISTS ix_tasks_status_lease_expires ON tasks(status, lease_expires_at)",
@@ -288,19 +222,6 @@ RUNTIME_SCOPE_SCHEMA_STATEMENTS = (
         "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS "
         "runtime_cleanup_pending BOOLEAN NOT NULL DEFAULT FALSE"
     ),
-    """
-    UPDATE agent_runs AS run
-    SET runtime_scope_id = COALESCE(
-        (
-            SELECT parent.thread_id
-            FROM subagent_threads AS relation
-            JOIN conversations AS parent ON parent.id = relation.parent_conversation_id
-            WHERE relation.id = run.subagent_thread_relation_id
-        ),
-        run.conversation_thread_id
-    )
-    WHERE run.runtime_scope_id IS NULL
-    """,
     "ALTER TABLE IF EXISTS agent_runs ALTER COLUMN runtime_scope_id SET NOT NULL",
     "CREATE INDEX IF NOT EXISTS ix_agent_runs_runtime_scope_id ON agent_runs(runtime_scope_id)",
     ("CREATE INDEX IF NOT EXISTS ix_agent_runs_runtime_cleanup_pending ON agent_runs(runtime_cleanup_pending)"),
@@ -469,6 +390,30 @@ class PostgresManager(metaclass=SingletonMeta):
                 )
             )
 
+    async def schema_version_table_exists(self) -> bool:
+        """判断当前 Schema 是否已经创建版本表。"""
+        self._check_initialized()
+        async with self.async_engine.connect() as conn:
+            return bool(
+                await conn.scalar(
+                    text("SELECT to_regclass(:table_name) IS NOT NULL"),
+                    {"table_name": SCHEMA_VERSION_TABLE},
+                )
+            )
+
+    async def has_application_tables(self) -> bool:
+        """判断当前 Schema 是否已存在业务或知识库表。"""
+        self._check_initialized()
+        table_names = set(BusinessBase.metadata.tables) | set(KnowledgeBase.metadata.tables)
+        async with self.async_engine.connect() as conn:
+            rows = await conn.execute(
+                text(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'"
+                )
+            )
+            return any(str(row.table_name) in table_names for row in rows)
+
     async def get_schema_versions(self) -> dict[str, int]:
         """读取当前数据库已完成的 CopiaClaw Schema 版本。"""
         self._check_initialized()
@@ -528,13 +473,6 @@ class PostgresManager(metaclass=SingletonMeta):
             await conn.run_sync(BusinessBase.metadata.create_all)
         logger.info("PostgreSQL business tables created/checked")
 
-    async def upgrade_knowledge_schema_v1_to_v2(self) -> None:
-        """为知识文件处理中间态增加 Durable Task attempt owner。"""
-        self._check_initialized()
-        async with self.async_engine.begin() as conn:
-            for statement in KNOWLEDGE_FILE_TASK_OWNER_SCHEMA_STATEMENTS:
-                await conn.execute(text(statement))
-
     async def drop_tables(self):
         """删除所有表（慎用！）"""
         self._check_initialized()
@@ -544,25 +482,14 @@ class PostgresManager(metaclass=SingletonMeta):
         logger.info("PostgreSQL tables dropped")
 
     async def ensure_knowledge_schema(self):
-        """确保知识库 schema 包含所有必要字段"""
+        """初始化当前版本知识库 schema 所需的表、字段、约束与索引。"""
         self._check_initialized()
         stmts = [
             "ALTER TABLE IF EXISTS knowledge_bases ADD COLUMN IF NOT EXISTS embedding_model_spec VARCHAR(512)",
             "ALTER TABLE IF EXISTS knowledge_bases ADD COLUMN IF NOT EXISTS llm_model_spec VARCHAR(512)",
-            "ALTER TABLE IF EXISTS knowledge_bases DROP COLUMN IF EXISTS embed_info",
-            "ALTER TABLE IF EXISTS knowledge_bases DROP COLUMN IF EXISTS llm_info",
             "ALTER TABLE IF EXISTS knowledge_bases ADD COLUMN IF NOT EXISTS query_params JSONB",
             "ALTER TABLE IF EXISTS knowledge_bases ADD COLUMN IF NOT EXISTS additional_params JSONB",
             "ALTER TABLE IF EXISTS knowledge_bases ADD COLUMN IF NOT EXISTS share_config JSONB",
-            (
-                "UPDATE knowledge_bases SET share_config = jsonb_build_object("
-                "'version', 2, "
-                "'read_scope', COALESCE(NULLIF(share_config, '{}'::jsonb), "
-                '\'{"access_level": "global", "department_ids": [], "user_uids": []}\'::jsonb), '
-                "'manage_scope', COALESCE(NULLIF(share_config, '{}'::jsonb), "
-                '\'{"access_level": "global", "department_ids": [], "user_uids": []}\'::jsonb)) '
-                "WHERE share_config IS NULL OR share_config->>'version' IS DISTINCT FROM '2'"
-            ),
             "ALTER TABLE IF EXISTS knowledge_bases ADD COLUMN IF NOT EXISTS mindmap JSONB",
             "ALTER TABLE IF EXISTS knowledge_bases ADD COLUMN IF NOT EXISTS mindmap_file_ids JSONB",
             "ALTER TABLE IF EXISTS knowledge_bases ADD COLUMN IF NOT EXISTS mindmap_metadata JSONB",
@@ -574,7 +501,6 @@ class PostgresManager(metaclass=SingletonMeta):
             "ALTER TABLE IF EXISTS knowledge_files ADD COLUMN IF NOT EXISTS path VARCHAR(1024)",
             "ALTER TABLE IF EXISTS knowledge_files ADD COLUMN IF NOT EXISTS minio_url VARCHAR(1024)",
             "ALTER TABLE IF EXISTS knowledge_files ADD COLUMN IF NOT EXISTS markdown_file VARCHAR(1024)",
-            "ALTER TABLE IF EXISTS knowledge_files DROP COLUMN IF EXISTS source_preview_file",
             "ALTER TABLE IF EXISTS knowledge_files ADD COLUMN IF NOT EXISTS status VARCHAR(32)",
             "ALTER TABLE IF EXISTS knowledge_files ADD COLUMN IF NOT EXISTS content_hash VARCHAR(128)",
             "ALTER TABLE IF EXISTS knowledge_files ADD COLUMN IF NOT EXISTS file_size BIGINT",
@@ -707,21 +633,6 @@ class PostgresManager(metaclass=SingletonMeta):
                 "SET DEFAULT jsonb_build_object('status', 'pending', 'attempt_count', 0)"
             ),
             ("ALTER TABLE IF EXISTS knowledge_chunks ALTER COLUMN graph_structure_indexed SET DEFAULT FALSE"),
-            (
-                "UPDATE knowledge_chunks SET graph_structure_indexed = TRUE "
-                "WHERE graph_indexed IS TRUE AND graph_structure_indexed IS NOT TRUE"
-            ),
-            (
-                "UPDATE knowledge_chunks SET graph_extraction_details = jsonb_build_object('status', 'succeeded') "
-                "WHERE (graph_extraction_details IS NULL "
-                "OR graph_extraction_details->>'status' = 'pending') "
-                "AND (extraction_result IS NOT NULL OR graph_structure_indexed IS TRUE OR graph_indexed IS TRUE)"
-            ),
-            (
-                "UPDATE knowledge_chunks SET graph_extraction_details = "
-                "jsonb_build_object('status', 'pending', 'attempt_count', 0) "
-                "WHERE graph_extraction_details IS NULL"
-            ),
             """
             CREATE TABLE IF NOT EXISTS knowledge_graph_entities (
                 id SERIAL PRIMARY KEY,
@@ -785,7 +696,6 @@ class PostgresManager(metaclass=SingletonMeta):
                 CONSTRAINT uq_knowledge_graph_triple_mentions_triple_chunk UNIQUE (triple_id, chunk_id)
             )
             """,
-            "ALTER TABLE IF EXISTS knowledge_bases ALTER COLUMN kb_id TYPE VARCHAR(80)",
             "ALTER TABLE IF EXISTS knowledge_graph_entities ADD COLUMN IF NOT EXISTS vector_status VARCHAR(16)",
             (
                 "ALTER TABLE IF EXISTS knowledge_graph_entities ADD COLUMN IF NOT EXISTS "
@@ -798,13 +708,6 @@ class PostgresManager(metaclass=SingletonMeta):
             ),
             ("ALTER TABLE IF EXISTS knowledge_graph_entities ADD COLUMN IF NOT EXISTS vector_locked_until TIMESTAMPTZ"),
             ("ALTER TABLE IF EXISTS knowledge_graph_entities ADD COLUMN IF NOT EXISTS vector_lock_token VARCHAR(32)"),
-            (
-                "UPDATE knowledge_graph_entities AS entity SET vector_status = CASE WHEN EXISTS ("
-                "SELECT 1 FROM knowledge_graph_entity_mentions AS mention "
-                "JOIN knowledge_chunks AS chunk ON chunk.chunk_id = mention.chunk_id "
-                "WHERE mention.entity_id = entity.entity_id AND chunk.graph_indexed IS NOT TRUE"
-                ") THEN 'pending' ELSE 'indexed' END WHERE entity.vector_status IS NULL"
-            ),
             "ALTER TABLE IF EXISTS knowledge_graph_entities ALTER COLUMN vector_status SET DEFAULT 'pending'",
             "ALTER TABLE IF EXISTS knowledge_graph_entities ALTER COLUMN vector_status SET NOT NULL",
             ("ALTER TABLE IF EXISTS knowledge_graph_entities ALTER COLUMN vector_attempt_count SET DEFAULT 0"),
@@ -817,20 +720,9 @@ class PostgresManager(metaclass=SingletonMeta):
             ("ALTER TABLE IF EXISTS knowledge_graph_triples ADD COLUMN IF NOT EXISTS vector_next_retry_at TIMESTAMPTZ"),
             ("ALTER TABLE IF EXISTS knowledge_graph_triples ADD COLUMN IF NOT EXISTS vector_locked_until TIMESTAMPTZ"),
             "ALTER TABLE IF EXISTS knowledge_graph_triples ADD COLUMN IF NOT EXISTS vector_lock_token VARCHAR(32)",
-            (
-                "UPDATE knowledge_graph_triples AS triple SET vector_status = CASE WHEN EXISTS ("
-                "SELECT 1 FROM knowledge_graph_triple_mentions AS mention "
-                "JOIN knowledge_chunks AS chunk ON chunk.chunk_id = mention.chunk_id "
-                "WHERE mention.triple_id = triple.triple_id AND chunk.graph_indexed IS NOT TRUE"
-                ") THEN 'pending' ELSE 'indexed' END WHERE triple.vector_status IS NULL"
-            ),
             "ALTER TABLE IF EXISTS knowledge_graph_triples ALTER COLUMN vector_status SET DEFAULT 'pending'",
             "ALTER TABLE IF EXISTS knowledge_graph_triples ALTER COLUMN vector_status SET NOT NULL",
             ("ALTER TABLE IF EXISTS knowledge_graph_triples ALTER COLUMN vector_attempt_count SET DEFAULT 0"),
-            "ALTER TABLE IF EXISTS knowledge_files ALTER COLUMN kb_id TYPE VARCHAR(80)",
-            "ALTER TABLE IF EXISTS evaluation_datasets ALTER COLUMN kb_id TYPE VARCHAR(80)",
-            "ALTER TABLE IF EXISTS evaluation_dataset_items ALTER COLUMN kb_id TYPE VARCHAR(80)",
-            "ALTER TABLE IF EXISTS evaluation_runs ALTER COLUMN kb_id TYPE VARCHAR(80)",
             "CREATE INDEX IF NOT EXISTS idx_kb_type ON knowledge_bases(kb_type)",
             "CREATE INDEX IF NOT EXISTS idx_kb_name ON knowledge_bases(name)",
             "CREATE INDEX IF NOT EXISTS idx_kf_kb_id ON knowledge_files(kb_id)",
@@ -918,7 +810,7 @@ class PostgresManager(metaclass=SingletonMeta):
                 await conn.execute(text(stmt))
 
     async def ensure_business_schema(self):
-        """确保业务 schema 包含后续新增字段（运行时 schema 演进）。"""
+        """初始化当前版本业务 schema 所需的表、字段、约束与索引。"""
         self._check_initialized()
         stmts = [
             "ALTER TABLE IF EXISTS skills ADD COLUMN IF NOT EXISTS tool_dependencies JSONB DEFAULT '[]'::jsonb",
@@ -931,21 +823,12 @@ class PostgresManager(metaclass=SingletonMeta):
                 'DEFAULT \'{"access_level": "user", "department_ids": [], "user_uids": []}\'::jsonb'
             ),
             "ALTER TABLE IF EXISTS skills ALTER COLUMN share_config TYPE JSONB USING share_config::jsonb",
-            (
-                "UPDATE skills SET share_config = jsonb_build_object("
-                "'version', 2, 'read_scope', CASE WHEN share_config = '{}'::jsonb THEN jsonb_build_object("
-                "'access_level', 'user', 'department_ids', '[]'::jsonb, "
-                "'user_uids', jsonb_build_array(created_by)) ELSE share_config END, "
-                "'manage_scope', NULL) "
-                "WHERE share_config IS NOT NULL AND share_config->>'version' IS DISTINCT FROM '2'"
-            ),
             "ALTER TABLE IF EXISTS skills ALTER COLUMN share_config DROP DEFAULT",
             "ALTER TABLE IF EXISTS skills ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE",
             "ALTER TABLE IF EXISTS skills ADD COLUMN IF NOT EXISTS content_hash VARCHAR(128)",
             "ALTER TABLE IF EXISTS conversations ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE IF EXISTS conversations ADD COLUMN IF NOT EXISTS last_viewed_run_id VARCHAR(64)",
             "ALTER TABLE IF EXISTS mcp_servers ADD COLUMN IF NOT EXISTS env JSONB",
-            *AGENT_RUN_CURSOR_SCHEMA_STATEMENTS,
             """
             CREATE TABLE IF NOT EXISTS agent_envs (
                 id SERIAL PRIMARY KEY,
@@ -988,37 +871,13 @@ class PostgresManager(metaclass=SingletonMeta):
             "ALTER TABLE IF EXISTS agents ADD COLUMN IF NOT EXISTS backend_id VARCHAR(64)",
             "ALTER TABLE IF EXISTS agents ADD COLUMN IF NOT EXISTS share_config JSONB NOT NULL DEFAULT '{}'::jsonb",
             "ALTER TABLE IF EXISTS agents ALTER COLUMN share_config TYPE JSONB USING share_config::jsonb",
-            (
-                "UPDATE agents SET share_config = jsonb_build_object("
-                "'version', 2, 'read_scope', CASE WHEN share_config = '{}'::jsonb THEN "
-                '\'{"access_level": "global", "department_ids": [], "user_uids": []}\'::jsonb '
-                "ELSE share_config END, 'manage_scope', NULL) "
-                "WHERE share_config IS NOT NULL AND share_config->>'version' IS DISTINCT FROM '2'"
-            ),
             "ALTER TABLE IF EXISTS agents ALTER COLUMN share_config DROP DEFAULT",
             "ALTER TABLE IF EXISTS agents ADD COLUMN IF NOT EXISTS is_subagent BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE IF EXISTS user_config ADD COLUMN IF NOT EXISTS enable_memory BOOLEAN NOT NULL DEFAULT FALSE",
-            """
-            UPDATE cli_auth_sessions
-            SET api_key_id = NULL
-            WHERE api_key_id IN (
-                SELECT id FROM api_keys WHERE user_id IS NULL
-            )
-            """,
-            "DELETE FROM api_keys WHERE user_id IS NULL",
             "ALTER TABLE IF EXISTS api_keys ALTER COLUMN user_id SET NOT NULL",
             "ALTER TABLE IF EXISTS api_keys ADD COLUMN IF NOT EXISTS request_id VARCHAR(64)",
             "ALTER TABLE IF EXISTS api_keys ADD COLUMN IF NOT EXISTS intent_hash VARCHAR(64)",
             "ALTER TABLE IF EXISTS api_keys ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMP WITHOUT TIME ZONE",
-            """
-            UPDATE api_keys AS api_key
-            SET is_enabled = FALSE,
-                revoked_at = COALESCE(api_key.revoked_at, users.deleted_at, CURRENT_TIMESTAMP)
-            FROM users
-            WHERE api_key.user_id = users.id
-              AND users.is_deleted <> 0
-              AND api_key.revoked_at IS NULL
-            """,
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_api_keys_request_id ON api_keys(request_id)",
             "CREATE INDEX IF NOT EXISTS ix_api_keys_revoked_at ON api_keys(revoked_at)",
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_agents_slug ON agents(slug)",
@@ -1179,156 +1038,7 @@ class PostgresManager(metaclass=SingletonMeta):
             ),
             "ALTER TABLE IF EXISTS subagent_threads ADD COLUMN IF NOT EXISTS subagent_slug VARCHAR(64)",
             "ALTER TABLE IF EXISTS subagent_threads ADD COLUMN IF NOT EXISTS created_by_run_id VARCHAR(64)",
-            """
-            DO $$
-            BEGIN
-                IF EXISTS (
-                    SELECT 1
-                    FROM information_schema.columns
-                    WHERE table_name = 'agent_runs'
-                      AND column_name = 'agent_id'
-                ) THEN
-                    EXECUTE '
-                        UPDATE agent_runs
-                        SET agent_slug = agent_id
-                        WHERE agent_slug IS NULL
-                          AND agent_id IS NOT NULL
-                    ';
-                END IF;
-
-                IF EXISTS (
-                    SELECT 1
-                    FROM information_schema.columns
-                    WHERE table_name = 'agent_runs'
-                      AND column_name = 'thread_id'
-                ) THEN
-                    EXECUTE '
-                        UPDATE agent_runs
-                        SET conversation_thread_id = thread_id
-                        WHERE conversation_thread_id IS NULL
-                          AND thread_id IS NOT NULL
-                    ';
-                END IF;
-
-                IF EXISTS (
-                    SELECT 1
-                    FROM information_schema.columns
-                    WHERE table_name = 'agent_runs'
-                      AND column_name = 'parent_agent_run_id'
-                ) OR EXISTS (
-                    SELECT 1
-                    FROM information_schema.columns
-                    WHERE table_name = 'agent_runs'
-                      AND column_name = 'parent_run_id'
-                ) THEN
-                    IF EXISTS (
-                        SELECT 1
-                        FROM information_schema.columns
-                        WHERE table_name = 'agent_runs'
-                          AND column_name = 'parent_agent_run_id'
-                    ) AND EXISTS (
-                        SELECT 1
-                        FROM information_schema.columns
-                        WHERE table_name = 'agent_runs'
-                          AND column_name = 'parent_run_id'
-                    ) THEN
-                        EXECUTE '
-                            UPDATE agent_runs
-                            SET created_by_run_id = COALESCE(parent_agent_run_id, parent_run_id)
-                            WHERE created_by_run_id IS NULL
-                              AND COALESCE(parent_agent_run_id, parent_run_id) IS NOT NULL
-                        ';
-                    ELSIF EXISTS (
-                        SELECT 1
-                        FROM information_schema.columns
-                        WHERE table_name = 'agent_runs'
-                          AND column_name = 'parent_agent_run_id'
-                    ) THEN
-                        EXECUTE '
-                            UPDATE agent_runs
-                            SET created_by_run_id = parent_agent_run_id
-                            WHERE created_by_run_id IS NULL
-                              AND parent_agent_run_id IS NOT NULL
-                        ';
-                    ELSE
-                        EXECUTE '
-                            UPDATE agent_runs
-                            SET created_by_run_id = parent_run_id
-                            WHERE created_by_run_id IS NULL
-                              AND parent_run_id IS NOT NULL
-                        ';
-                    END IF;
-                END IF;
-            END $$;
-            """,
             *RUNTIME_SCOPE_SCHEMA_STATEMENTS,
-            """
-            UPDATE subagent_threads st
-            SET subagent_slug = c.agent_id
-            FROM conversations c
-            WHERE st.subagent_slug IS NULL
-              AND c.id = st.child_conversation_id
-              AND c.agent_id IS NOT NULL
-            """,
-            """
-            DO $$
-            BEGIN
-                IF EXISTS (
-                    SELECT 1
-                    FROM information_schema.columns
-                    WHERE table_name = 'subagent_threads'
-                      AND column_name = 'created_by_parent_run_id'
-                ) THEN
-                    EXECUTE '
-                        UPDATE subagent_threads
-                        SET created_by_run_id = created_by_parent_run_id::VARCHAR
-                        WHERE created_by_run_id IS NULL
-                          AND created_by_parent_run_id IS NOT NULL
-                    ';
-                END IF;
-            END $$;
-            """,
-            """
-            UPDATE subagent_threads st
-            SET created_by_run_id = child_run.created_by_run_id
-            FROM (
-                SELECT DISTINCT ON (subagent_thread_relation_id)
-                    subagent_thread_relation_id,
-                    created_by_run_id
-                FROM agent_runs
-                WHERE run_type = 'subagent'
-                  AND subagent_thread_relation_id IS NOT NULL
-                  AND created_by_run_id IS NOT NULL
-                ORDER BY subagent_thread_relation_id, created_at ASC, id ASC
-            ) child_run
-            WHERE st.created_by_run_id IS NULL
-              AND child_run.subagent_thread_relation_id = st.id
-            """,
-            """
-            DO $$
-            BEGIN
-                IF NOT EXISTS (SELECT 1 FROM subagent_threads WHERE subagent_slug IS NULL) THEN
-                    ALTER TABLE subagent_threads ALTER COLUMN subagent_slug SET NOT NULL;
-                END IF;
-                IF NOT EXISTS (SELECT 1 FROM subagent_threads WHERE created_by_run_id IS NULL) THEN
-                    ALTER TABLE subagent_threads ALTER COLUMN created_by_run_id SET NOT NULL;
-                END IF;
-            END $$;
-            """,
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS agent_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS thread_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS parent_run_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS parent_agent_run_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS resumed_from_run_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS invoked_by_run_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS subagent_thread_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS resume_request_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS resume_idempotency_key",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS checkpoint_thread_id",
-            "ALTER TABLE IF EXISTS agent_runs DROP COLUMN IF EXISTS execution_scope_id",
-            "ALTER TABLE IF EXISTS subagent_threads DROP COLUMN IF EXISTS subagent_agent_id",
-            "ALTER TABLE IF EXISTS subagent_threads DROP COLUMN IF EXISTS created_by_parent_run_id",
-            "ALTER TABLE IF EXISTS subagent_threads DROP COLUMN IF EXISTS created_by_tool_call_id",
             "CREATE INDEX IF NOT EXISTS idx_agent_runs_uid_created ON agent_runs(uid, created_at DESC)",
             """
             CREATE INDEX IF NOT EXISTS idx_agent_runs_conversation_thread_created
@@ -1359,33 +1069,6 @@ class PostgresManager(metaclass=SingletonMeta):
             """
             CREATE INDEX IF NOT EXISTS idx_agent_runs_subagent_lookup
             ON agent_runs(uid, conversation_thread_id, run_type, created_at DESC)
-            """,
-            f"""
-            WITH duplicated_active_runs AS (
-                SELECT
-                    id,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY uid, agent_slug, conversation_thread_id
-                        ORDER BY created_at DESC NULLS LAST, id DESC
-                    ) AS active_rank
-                FROM agent_runs
-                WHERE status NOT IN ({AGENT_RUN_TERMINAL_STATUS_SQL})
-                  AND uid IS NOT NULL
-                  AND agent_slug IS NOT NULL
-                  AND conversation_thread_id IS NOT NULL
-            )
-            UPDATE agent_runs ar
-            SET status = 'failed',
-                error_type = COALESCE(ar.error_type, 'active_run_migration_conflict'),
-                error_message = COALESCE(
-                    ar.error_message,
-                    '旧库存在同一用户、智能体和线程的重复活跃 AgentRun，迁移时已保留最新一条并终结本记录。'
-                ),
-                finished_at = COALESCE(ar.finished_at, NOW()),
-                updated_at = NOW()
-            FROM duplicated_active_runs dup
-            WHERE ar.id = dup.id
-              AND dup.active_rank > 1
             """,
             f"""
             CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_runs_one_active_per_thread
@@ -1423,56 +1106,8 @@ class PostgresManager(metaclass=SingletonMeta):
             *TASK_DURABLE_SCHEMA_STATEMENTS,
         ]
         async with self.async_engine.begin() as conn:
-            # 历史未绑定用户的 API Key 会在下方迁移语句里被静默删除，先计数告警
-            # 便于运维凭据失效时回溯；DELETE 之后无法再查询这些 Key。
-            try:
-                unbound_keys_result = await conn.execute(text("SELECT count(*) FROM api_keys WHERE user_id IS NULL"))
-                unbound_keys_count = int(unbound_keys_result.scalar() or 0)
-                if unbound_keys_count > 0:
-                    logger.warning(
-                        f"Schema migration will delete {unbound_keys_count} unbound API key(s) "
-                        "(user_id IS NULL). These keys were previously allowed via dept-admin/superadmin "
-                        "fallback and will stop authenticating after this migration."
-                    )
-            except Exception as exc:
-                logger.warning(f"Failed to count unbound api_keys before migration: {exc}")
-
             for stmt in stmts:
                 await conn.execute(text(stmt))
-
-            # 一次性回填：历史线程按各自最新顶层 Run 视为已读；新建线程由 repository 写入哨兵值，不受本回填影响。
-            # 先用轻量 EXISTS 探测是否还有待回填的行，避免每次启动都对 agent_runs 做全表 DISTINCT ON 聚合；
-            # 探测失败时保守地按需要回填处理，行为与探测前一致。
-            needs_backfill = True
-            try:
-                probe = await conn.execute(
-                    text("SELECT EXISTS (SELECT 1 FROM conversations WHERE last_viewed_run_id IS NULL)")
-                )
-                needs_backfill = bool(probe.scalar())
-            except Exception as exc:
-                logger.warning(f"Failed to probe last_viewed_run_id backfill status, running unconditionally: {exc}")
-
-            if needs_backfill:
-                await conn.execute(
-                    text(
-                        "UPDATE conversations c SET last_viewed_run_id = r.run_id "
-                        "FROM ("
-                        "  SELECT DISTINCT ON (conversation_thread_id) conversation_thread_id AS thread_id, "
-                        "id AS run_id "
-                        "  FROM agent_runs "
-                        "  WHERE run_type IN ('chat', 'resume') "
-                        "  ORDER BY conversation_thread_id, created_at DESC, id DESC"
-                        ") r "
-                        "WHERE c.thread_id = r.thread_id AND c.last_viewed_run_id IS NULL"
-                    )
-                )
-                # 没有 chat/resume Run 的历史会话（如 agent_call / agent_evaluation 调用、
-                # 从未真正对话过的线程）写入未读哨兵，使上面的探测条件在首次回填后自然收敛，
-                # 避免每次启动都重复对 agent_runs 做全表聚合。
-                await conn.execute(
-                    text("UPDATE conversations SET last_viewed_run_id = :marker WHERE last_viewed_run_id IS NULL"),
-                    {"marker": UNVIEWED_RUN_MARKER},
-                )
 
     @property
     def is_postgresql(self) -> bool:

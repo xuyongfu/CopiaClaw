@@ -238,7 +238,6 @@ __marimo__/
 /docker/volumes/
 
 # 本地直接运行后端时产生的运行时目录
-/legacy-saves/
 /skill-sources/
 /skill-projections/
 /user-data/

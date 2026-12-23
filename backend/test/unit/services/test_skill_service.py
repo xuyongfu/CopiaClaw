@@ -110,7 +110,6 @@ class _UnitOfWork:
 @pytest.fixture(autouse=True)
 def _isolated_skill_storage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """每个 Skill unit 使用独立的显式存储域。"""
-    monkeypatch.setenv("COPIACLAW_LEGACY_STORAGE_DIR", str(tmp_path))
     monkeypatch.setenv("COPIACLAW_SKILL_DATA_DIR", str(tmp_path / "skill-sources"))
     monkeypatch.setenv("COPIACLAW_SKILL_PROJECTION_DIR", str(tmp_path / "skill-projections"))
     monkeypatch.setenv("COPIACLAW_RUNTIME_DIR", str(tmp_path / "runtime"))

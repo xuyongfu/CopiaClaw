@@ -1,4 +1,4 @@
-"""CopiaClaw Schema 版本事实在真实 PostgreSQL 上的集成测试。"""
+"""CopiaClaw 当前版本 Schema 初始化与版本校验在真实 PostgreSQL 上的集成测试。"""
 
 from __future__ import annotations
 
@@ -10,29 +10,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from copiaclaw import storage_bootstrap
 from copiaclaw.storage.postgres.manager import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION, PostgresManager
 from copiaclaw.storage.postgres.models_knowledge import KnowledgeBase
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
-
-LEGACY_TASK_TABLE_SQL = """
-CREATE TABLE tasks (
-    id VARCHAR(32) PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    type VARCHAR(64) NOT NULL,
-    status VARCHAR(32) NOT NULL,
-    progress DOUBLE PRECISION NOT NULL DEFAULT 0,
-    message TEXT NOT NULL DEFAULT '',
-    payload JSONB,
-    result JSONB,
-    error TEXT,
-    cancel_requested INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    started_at TIMESTAMP WITHOUT TIME ZONE,
-    completed_at TIMESTAMP WITHOUT TIME ZONE
-)
-"""
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -121,32 +103,30 @@ async def test_schema_migration_lock_serializes_real_postgres_sessions() -> None
         await engine.dispose()
 
 
-async def test_v072_business_converges_current_schema_idempotently() -> None:
-    """v1.0.0 发布结构一次补齐当前字段与约束，重复执行保持幂等。"""
-    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("pytest_task_schema")
+async def test_current_schema_initialization_is_idempotent() -> None:
+    """全新业务/知识 Schema 一次创建当前对象，重复 ensure 保持幂等。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("pytest_current_schema")
 
     try:
         await manager.create_business_tables()
-        async with scoped_engine.begin() as connection:
-            # v1.0.0 tag 没有这些字段，不能用当前 ORM 预建它们来证明迁移。
-            for column in ("prepared_at", "first_output_at", "first_model_request_at"):
-                await connection.execute(text(f"ALTER TABLE agent_runs DROP COLUMN {column}"))
-            await connection.execute(text("ALTER TABLE agent_runs ADD COLUMN last_event_id VARCHAR(64)"))
-            await connection.execute(text("DROP TABLE scheduled_agent_runs"))
-            await connection.execute(text("DROP TABLE scheduled_agent_jobs"))
-            await connection.execute(text("DROP TABLE tasks"))
-            await connection.execute(text(LEGACY_TASK_TABLE_SQL))
-            await connection.execute(
-                text(
-                    "INSERT INTO tasks (id, name, type, status) "
-                    "VALUES ('legacy-running', 'legacy', 'knowledge_parse', 'running')"
-                )
-            )
-
         await manager.ensure_business_schema()
+        await manager.create_knowledge_tables()
+        await manager.ensure_knowledge_schema()
         await manager.ensure_business_schema()
+        await manager.ensure_knowledge_schema()
 
         async with scoped_engine.connect() as connection:
+            tables = set(
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT table_name FROM information_schema.tables "
+                            "WHERE table_schema = :schema AND table_type = 'BASE TABLE'"
+                        ),
+                        {"schema": schema},
+                    )
+                ).scalars()
+            )
             task_columns = set(
                 (
                     await connection.execute(
@@ -169,36 +149,28 @@ async def test_v072_business_converges_current_schema_idempotently() -> None:
                     )
                 ).scalars()
             )
-            row = (
-                await connection.execute(
-                    text("SELECT status, error, handler_version, attempt_count FROM tasks WHERE id = 'legacy-running'")
-                )
-            ).one()
-            scheduled_tables = set(
+            audit_columns = set(
                 (
                     await connection.execute(
                         text(
-                            "SELECT table_name FROM information_schema.tables "
-                            "WHERE table_schema = :schema "
-                            "AND table_name IN ('scheduled_agent_jobs', 'scheduled_agent_runs')"
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_schema = :schema AND table_name = 'messages'"
                         ),
                         {"schema": schema},
                     )
                 ).scalars()
             )
-            scheduled_columns = {
-                (row.table_name, row.column_name)
-                for row in (
+            knowledge_columns = set(
+                (
                     await connection.execute(
                         text(
-                            "SELECT table_name, column_name FROM information_schema.columns "
-                            "WHERE table_schema = :schema "
-                            "AND table_name IN ('scheduled_agent_jobs', 'scheduled_agent_runs')"
+                            "SELECT column_name FROM information_schema.columns "
+                            "WHERE table_schema = :schema AND table_name = 'knowledge_files'"
                         ),
                         {"schema": schema},
                     )
-                )
-            }
+                ).scalars()
+            )
             scheduled_constraints = {
                 row.conname: row.definition
                 for row in (
@@ -235,7 +207,29 @@ async def test_v072_business_converges_current_schema_idempotently() -> None:
                     )
                 ).scalars()
             )
+            audit_indexes = {
+                name: definition
+                for name, definition in (
+                    await connection.execute(
+                        text(
+                            "SELECT indexname, indexdef FROM pg_indexes "
+                            "WHERE schemaname = :schema AND tablename = 'messages' "
+                            "AND indexname LIKE 'uq_messages_run%operation_id'"
+                        ),
+                        {"schema": schema},
+                    )
+                ).all()
+            }
 
+        assert {
+            "agent_run_attempts",
+            "agent_run_requests",
+            "projects",
+            "scheduled_agent_jobs",
+            "scheduled_agent_runs",
+            "config_options",
+            "model_providers",
+        } <= tables
         assert {
             "handler_version",
             "dedupe_key",
@@ -245,16 +239,23 @@ async def test_v072_business_converges_current_schema_idempotently() -> None:
             "lease_expires_at",
             "timeout_seconds",
         } <= task_columns
-        assert {"prepared_at", "first_output_at", "first_model_request_at"} <= run_columns
-        assert "last_event_id" not in run_columns
-        assert tuple(row) == ("running", None, 0, 0)
-        assert scheduled_tables == {"scheduled_agent_jobs", "scheduled_agent_runs"}
         assert {
-            ("scheduled_agent_jobs", "creation_request_id"),
-            ("scheduled_agent_jobs", "creation_intent_hash"),
-            ("scheduled_agent_jobs", "model_spec"),
-            ("scheduled_agent_runs", "model_spec"),
-        }.issubset(scheduled_columns)
+            "prepared_at",
+            "first_output_at",
+            "first_model_request_at",
+            "runtime_scope_id",
+            "langfuse_trace_id",
+            "manifest",
+        } <= run_columns
+        assert {
+            "operation_id",
+            "started_at",
+            "finished_at",
+            "duration_ms",
+            "sequence",
+            "execution_status",
+            "usage",
+        } <= audit_columns
         assert "ON DELETE CASCADE" in scheduled_constraints["fk_scheduled_agent_jobs_project_uid"]
         assert "ON DELETE CASCADE" in scheduled_constraints["scheduled_agent_runs_job_id_fkey"]
         assert (
@@ -270,116 +271,45 @@ async def test_v072_business_converges_current_schema_idempotently() -> None:
             "ix_scheduled_agent_runs_job_created",
             "ix_scheduled_agent_runs_dispatching",
         }.issubset(scheduled_indexes)
+        assert "uq_messages_run_role_operation_id" in audit_indexes
+        assert "(run_id, role, operation_id)" in audit_indexes["uq_messages_run_role_operation_id"]
+        assert {"processing_task_id", "processing_owner"} <= knowledge_columns
         assert BUSINESS_SCHEMA_VERSION == 7
+        assert KNOWLEDGE_SCHEMA_VERSION == 2
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)
 
 
-async def test_release_upgrade_adds_audit_columns_idempotently() -> None:
-    """发布版缺失的 Trace 与 Message 审计列由完整升级补齐，且可安全重放。"""
-    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("pytest_audit_schema")
+async def test_bootstrap_rejects_unversioned_existing_schema_without_side_effects(monkeypatch) -> None:
+    """已有应用表但缺少版本表时必须 fail-closed，不创建版本表、不写版本、不触碰根目录。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("pytest_unversioned_schema")
     try:
         await manager.create_business_tables()
-        async with scoped_engine.begin() as connection:
-            await connection.execute(text("ALTER TABLE agent_runs DROP COLUMN langfuse_trace_id"))
-            audit_columns = (
-                "operation_id",
-                "started_at",
-                "finished_at",
-                "duration_ms",
-                "sequence",
-                "execution_status",
-                "usage",
-            )
-            for column in audit_columns:
-                await connection.execute(text(f"ALTER TABLE messages DROP COLUMN {column}"))
+        assert await manager.schema_version_table_exists() is False
+        assert await manager.has_application_tables() is True
+        touched: list[str] = []
+        monkeypatch.setattr(storage_bootstrap, "pg_manager", manager)
+        monkeypatch.setattr(storage_bootstrap, "ensure_runtime_storage_roots", lambda: touched.append("roots"))
 
-        await manager.ensure_business_schema()
-        async with scoped_engine.begin() as connection:
-            await connection.execute(text("DROP INDEX uq_messages_run_role_operation_id"))
-            await connection.execute(
+        async def ensure_options(_session) -> None:
+            """记录系统配置同步，失败路径不应触达。"""
+            touched.append("options")
+
+        monkeypatch.setattr(storage_bootstrap, "ensure_options_in_db", ensure_options)
+
+        with pytest.raises(RuntimeError, match="未版本化的已有 CopiaClaw Schema"):
+            await storage_bootstrap.main()
+
+        assert touched == []
+        async with admin_engine.connect() as connection:
+            version_table = await connection.scalar(
                 text(
-                    "CREATE UNIQUE INDEX uq_messages_run_operation_id "
-                    "ON messages(run_id, operation_id) WHERE operation_id IS NOT NULL"
-                )
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema = :schema AND table_name = 'copiaclaw_schema_migrations'"
+                ),
+                {"schema": schema},
             )
-        await manager.ensure_business_schema()
-
-        async with scoped_engine.connect() as connection:
-            columns = set(
-                (
-                    await connection.execute(
-                        text(
-                            "SELECT table_name, column_name FROM information_schema.columns "
-                            "WHERE table_schema = :schema AND table_name IN ('agent_runs', 'messages')"
-                        ),
-                        {"schema": schema},
-                    )
-                ).all()
-            )
-            audit_indexes = {
-                name: definition
-                for name, definition in (
-                    await connection.execute(
-                        text(
-                            "SELECT indexname, indexdef FROM pg_indexes "
-                            "WHERE schemaname = :schema AND tablename = 'messages' "
-                            "AND indexname LIKE 'uq_messages_run%operation_id'"
-                        ),
-                        {"schema": schema},
-                    )
-                ).all()
-            }
-        assert ("agent_runs", "langfuse_trace_id") in columns
-        assert {("messages", column) for column in audit_columns} <= columns
-        assert "uq_messages_run_operation_id" not in audit_indexes
-        assert "(run_id, role, operation_id)" in audit_indexes["uq_messages_run_role_operation_id"]
-    finally:
-        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
-
-
-async def test_knowledge_v1_to_v2_adds_file_attempt_owner_idempotently() -> None:
-    """知识 schema 相邻升级为文件中间态增加 Task attempt fencing。"""
-    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("pytest_knowledge_schema")
-    try:
-        async with scoped_engine.begin() as connection:
-            await connection.execute(
-                text(
-                    "CREATE TABLE knowledge_files ("
-                    "id SERIAL PRIMARY KEY, file_id VARCHAR(64) NOT NULL, status VARCHAR(32), "
-                    "error_message TEXT, updated_at TIMESTAMPTZ)"
-                )
-            )
-            await connection.execute(
-                text("INSERT INTO knowledge_files (file_id, status) VALUES ('legacy-file', 'parsing')")
-            )
-
-        await manager.upgrade_knowledge_schema_v1_to_v2()
-        await manager.upgrade_knowledge_schema_v1_to_v2()
-
-        async with scoped_engine.connect() as connection:
-            columns = set(
-                (
-                    await connection.execute(
-                        text(
-                            "SELECT column_name FROM information_schema.columns "
-                            "WHERE table_schema = :schema AND table_name = 'knowledge_files'"
-                        ),
-                        {"schema": schema},
-                    )
-                ).scalars()
-            )
-            legacy = (
-                await connection.execute(
-                    text("SELECT status, error_message FROM knowledge_files WHERE file_id = 'legacy-file'")
-                )
-            ).one()
-        assert {"processing_task_id", "processing_owner"} <= columns
-        assert tuple(legacy) == (
-            "error_parsing",
-            "service_interrupted: 旧执行实例中断，处理结果未知，请重试",
-        )
-        assert KNOWLEDGE_SCHEMA_VERSION == 2
+        assert version_table is None
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)
 
@@ -405,77 +335,6 @@ async def test_knowledge_timestamp_defaults_match_database_clock_in_non_utc_sess
 
         assert persisted_at.tzinfo is not None
         assert abs((persisted_at - database_now).total_seconds()) < 2
-    finally:
-        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
-
-
-async def test_unversioned_knowledge_baseline_adds_timestamp_before_owner_convergence() -> None:
-    """未版本化的旧表缺少 updated_at 时仍能收敛中间态。"""
-    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("pytest_knowledge_baseline")
-    try:
-        await manager.create_knowledge_tables()
-        async with scoped_engine.begin() as connection:
-            await connection.execute(
-                text("INSERT INTO knowledge_bases (kb_id, name, kb_type) VALUES ('legacy-kb', 'legacy', 'milvus')")
-            )
-            await connection.execute(
-                text(
-                    "INSERT INTO knowledge_files (file_id, kb_id, filename, status) "
-                    "VALUES ('legacy-file', 'legacy-kb', 'legacy.txt', 'indexing')"
-                )
-            )
-            await connection.execute(text("ALTER TABLE knowledge_files DROP COLUMN processing_task_id"))
-            await connection.execute(text("ALTER TABLE knowledge_files DROP COLUMN processing_owner"))
-            await connection.execute(text("ALTER TABLE knowledge_files DROP COLUMN updated_at"))
-
-        await manager.create_knowledge_tables()
-        await manager.ensure_knowledge_schema()
-
-        async with scoped_engine.connect() as connection:
-            row = (
-                await connection.execute(
-                    text(
-                        "SELECT status, error_message, updated_at, processing_task_id, processing_owner "
-                        "FROM knowledge_files WHERE file_id = 'legacy-file'"
-                    )
-                )
-            ).one()
-        assert row.status == "error_indexing"
-        assert row.error_message == "service_interrupted: 旧执行实例中断，处理结果未知，请重试"
-        assert row.updated_at is not None
-        assert row.processing_task_id is None
-        assert row.processing_owner is None
-    finally:
-        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
-
-
-async def test_unversioned_baseline_repairs_existing_legacy_task_table() -> None:
-    """未版本化数据库的 create_all + ensure 路径必须补齐旧 tasks 表。"""
-    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("pytest_task_baseline")
-
-    try:
-        await manager.create_business_tables()
-        async with scoped_engine.begin() as connection:
-            await connection.execute(text("DROP TABLE tasks"))
-            await connection.execute(text(LEGACY_TASK_TABLE_SQL))
-            await connection.execute(
-                text(
-                    "INSERT INTO tasks (id, name, type, status) "
-                    "VALUES ('legacy-pending', 'legacy', 'knowledge_parse', 'pending')"
-                )
-            )
-
-        await manager.ensure_business_schema()
-
-        async with scoped_engine.connect() as connection:
-            row = (
-                await connection.execute(
-                    text(
-                        "SELECT status, error, handler_version, lease_expires_at FROM tasks WHERE id = 'legacy-pending'"
-                    )
-                )
-            ).one()
-        assert tuple(row) == ("pending", None, 0, None)
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)
 

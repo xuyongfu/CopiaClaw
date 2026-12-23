@@ -200,50 +200,6 @@ async def test_create_subagent_run_persists_explicit_root_runtime_scope(session)
     assert run.runtime_scope_id == "root-thread"
 
 
-async def test_storage_migration_converges_every_nonterminal_run_without_runtime_cleanup(session):
-    """验证存储迁移把所有非终态 Run 收敛为 storage_migration 失败并清空 lease，且不标记 runtime 清理任务。"""
-    repository = AgentRunRepository(session)
-    runs = [
-        AgentRun(
-            id="migration-pending",
-            conversation_thread_id="thread-1",
-            runtime_scope_id="thread-1",
-            agent_slug="main",
-            uid="user-1",
-            status="pending",
-            request_id="migration-request-pending",
-            run_type="chat",
-            input_payload={},
-        ),
-        AgentRun(
-            id="migration-running",
-            conversation_thread_id="thread-2",
-            runtime_scope_id="thread-2",
-            agent_slug="main",
-            uid="user-1",
-            status="running",
-            request_id="migration-request-running",
-            run_type="chat",
-            input_payload={},
-            worker_id="old-worker",
-            heartbeat_at=utc_now_naive(),
-            lease_expires_at=utc_now_naive() + timedelta(minutes=5),
-        ),
-    ]
-    session.add_all(runs)
-    await session.flush()
-
-    migrated_ids = await repository.fail_nonterminal_for_storage_migration()
-
-    assert migrated_ids == ["migration-pending", "migration-running"]
-    for run in runs:
-        assert run.status == "failed"
-        assert run.error_type == "storage_migration"
-        assert run.worker_id is None
-        assert run.lease_expires_at is None
-        assert run.runtime_cleanup_pending is False
-
-
 async def test_set_output_message_rejects_wrong_causal_owner_and_accepts_exact_message(session):
     """验证输出绑定拒绝跨 conversation/run/request、错误角色或缺失消息及非当前 owner，并接受符合完整因果边界的 assistant 消息。"""
     repository = AgentRunRepository(session)

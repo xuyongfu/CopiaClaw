@@ -146,7 +146,6 @@ services:
     networks:
       - app-network
     volumes:
-      - ./docker/volumes/copiaclaw:/app/legacy-saves
       - ./docker/volumes/copiaclaw/threads:/app/user-data
       - ./docker/volumes/copiaclaw/skill-sources:/app/skill-sources
       - ./docker/volumes/copiaclaw/skill-projections:/app/skill-projections
@@ -155,9 +154,8 @@ services:
     environment:
       <<: *api-worker-env
       COPIACLAW_RUNTIME_DIR: /app/runtime/storage-migrator
-      COPIACLAW_LEGACY_STORAGE_DIR: /app/legacy-saves
       COPIACLAW_USER_DATA_DIR: /app/user-data
-    command: uv run --no-sync --no-dev python -m copiaclaw.storage_migration
+    command: uv run --no-sync --no-dev python -m copiaclaw.storage_bootstrap
     restart: "no"
     depends_on:
       postgres:

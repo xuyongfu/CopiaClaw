@@ -22,7 +22,6 @@ from copiaclaw.utils.logging_config import logger
 OPTION_CACHE_PREFIX = "copiaclaw:config_option:"
 OPTION_CACHE_VERSION_PREFIX = "copiaclaw:config_option_version:"
 OPTION_CACHE_TTL_SECONDS = 300
-SYSTEM_OPTIONS_MIGRATION_VERSION_PARAM = "migration_version"
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,12 +269,7 @@ async def ensure_options_in_db(db: AsyncSession) -> list[ConfigOption]:
         else:
             record.name = definition.name
             record.description = definition.description
-            params = dict(definition.params)
-            if definition.key == system_options.key:
-                params[SYSTEM_OPTIONS_MIGRATION_VERSION_PARAM] = int(
-                    (record.params or {}).get(SYSTEM_OPTIONS_MIGRATION_VERSION_PARAM) or 0
-                )
-            record.params = params
+            record.params = dict(definition.params)
         synced.append(record)
     await db.flush()
     return synced

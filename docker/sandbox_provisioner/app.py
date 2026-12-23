@@ -1,4 +1,4 @@
-"""CopiaClaw Sandbox 供给服务：通过 Memory/Docker/Kubernetes 后端管理 Sandbox 生命周期、代理请求、空闲回收与迁移静默；除 /health 外接口均要求 provisioner Bearer 认证。"""
+"""CopiaClaw Sandbox 供给服务：通过 Memory/Docker/Kubernetes 后端管理 Sandbox 生命周期、代理请求与空闲回收；除 /health 外接口均要求 provisioner Bearer 认证。"""
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +12,6 @@ import threading
 import time
 import weakref
 from collections.abc import AsyncIterator
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -124,16 +123,14 @@ def normalize_workdir_path(workdir_path: str) -> str:
 
 
 def kubernetes_storage_init_script(uid: str, workdir_path: str | None) -> str:
-    """生成 K8s PVC 子树的一次性身份迁移与 no-follow 校验脚本。"""
+    """生成 K8s PVC 子树的运行目标目录初始化与 no-follow 校验脚本。"""
     workdir_parts = tuple(PurePosixPath(workdir_path).parts) if workdir_path else ()
     return f"""
 import os
-import stat
 
 FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 UID = 1000
 GID = 1000
-MARKER_DIR = '.v072-runtime-identity'
 
 def open_path(root, parts, create=False):
     fd = os.open(root, FLAGS)
@@ -152,50 +149,16 @@ def open_path(root, parts, create=False):
         os.close(fd)
         raise
 
-def normalize(fd):
-    os.fchown(fd, UID, GID)
-    os.fchmod(fd, 0o700)
-    for name in os.listdir(fd):
-        item = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISLNK(item.st_mode):
-            os.chown(name, UID, GID, dir_fd=fd, follow_symlinks=False)
-        elif stat.S_ISDIR(item.st_mode):
-            child = os.open(name, FLAGS, dir_fd=fd)
-            try:
-                normalize(child)
-            finally:
-                os.close(child)
-        else:
-            mode = 0o700 if item.st_mode & 0o111 else 0o600
-            os.chown(name, UID, GID, dir_fd=fd, follow_symlinks=False)
-            os.chmod(name, mode, dir_fd=fd, follow_symlinks=False)
-
-def migrate(root, parts, marker_name):
-    target_fd = open_path(root, parts, create=True)
-    marker_fd = open_path(root, (MARKER_DIR,), create=True)
+def init_directory(root, parts):
+    fd = open_path(root, parts, create=True)
     try:
-        try:
-            completed = os.open(marker_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=marker_fd)
-        except FileNotFoundError:
-            normalize(target_fd)
-            try:
-                completed = os.open(
-                    marker_name,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                    0o600,
-                    dir_fd=marker_fd,
-                )
-            except FileExistsError:
-                completed = os.open(
-                    marker_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=marker_fd
-                )
-        os.close(completed)
+        os.fchown(fd, UID, GID)
+        os.fchmod(fd, 0o700)
     finally:
-        os.close(marker_fd)
-        os.close(target_fd)
+        os.close(fd)
 
-migrate('/mnt/user-data', {("shared", uid, "workspace")!r}, {"workspace-" + uid!r})
-migrate('/mnt/skills-data', {("skill-projections", uid)!r}, {"skills-" + uid!r})
+init_directory('/mnt/user-data', {("shared", uid, "workspace")!r})
+init_directory('/mnt/skills-data', {("skill-projections", uid)!r})
 workdir_parts = {workdir_parts!r}
 if workdir_parts:
     workdir_fd = open_path('/mnt/user-data', {("shared", uid, "workspace")!r} + workdir_parts)
@@ -366,12 +329,6 @@ class ListSandboxesResponse(BaseModel):
     count: int
 
 
-class QuiesceSandboxesResponse(BaseModel):
-    """迁移静默完成响应及本次删除的 Sandbox 数量。"""
-    ok: bool
-    deleted: int
-
-
 @dataclass(slots=True)
 class SandboxRecord:
     """后端持有的单个 Sandbox 运行时记录；generation 作为删除与回收时的实例身份栅栏。"""
@@ -388,10 +345,6 @@ class SandboxGenerationMismatchError(RuntimeError):
 
 class SandboxCapacityError(RuntimeError):
     """Sandbox 基础设施容量已耗尽。"""
-
-
-class SandboxQuiesceTimeoutError(RuntimeError):
-    """Sandbox 全局静默未在调用方 deadline 内完成。"""
 
 
 class SandboxOperationPins:
@@ -432,39 +385,6 @@ class SandboxOperationPins:
         with self._condition:
             self._deleting.discard(sandbox_id)
             self._condition.notify_all()
-
-
-class SandboxQuiescenceGate:
-    """迁移停机后拒绝创建新的 Sandbox generation。"""
-
-    def __init__(self):
-        """初始化条件变量、静默状态与活跃创建计数。"""
-        self._condition = threading.Condition()
-        self._started = False
-        self._active_creates = 0
-
-    def begin(self) -> None:
-        """进入迁移静默：禁止后续创建并等待所有已开始的创建结束。"""
-        with self._condition:
-            self._started = True
-            while self._active_creates:
-                self._condition.wait()
-
-    def acquire_create(self) -> None:
-        """登记一次创建操作；已进入静默时抛出 RuntimeError。"""
-        with self._condition:
-            if self._started:
-                raise RuntimeError(
-                    "sandbox provisioner is quiescing for storage migration"
-                )
-            self._active_creates += 1
-
-    def release_create(self) -> None:
-        """释放一次创建计数，归零时唤醒等待静默的线程。"""
-        with self._condition:
-            self._active_creates -= 1
-            if not self._active_creates:
-                self._condition.notify_all()
 
 
 class MemoryProvisionerBackend:
@@ -1308,7 +1228,7 @@ class LocalContainerProvisionerBackend:
 
 
 class KubernetesProvisionerBackend:
-    """基于 Kubernetes Pod/Service 的 Sandbox 后端：每个 Sandbox 使用独立 Pod、NodePort Service 与持久 PVC 子路径，并通过 init container 迁移目录身份。"""
+    """基于 Kubernetes Pod/Service 的 Sandbox 后端：每个 Sandbox 使用独立 Pod、NodePort Service 与持久 PVC 子路径，并通过 init container 初始化目标目录权限。"""
     def __init__(self):
         """加载 kubeconfig（优先 KUBECONFIG_PATH，其次集群内配置），读取命名空间、镜像、PVC、节点与端口配置并创建 CoreV1Api 客户端。"""
         from kubernetes import client, config
@@ -1357,7 +1277,7 @@ class KubernetesProvisionerBackend:
         inherit_env: bool,
         workdir_path: str | None = None,
     ):
-        """构造 Sandbox Pod 规范：合并环境变量与运行时规格环境，按 inherit_env 与 workdir 选择临时或持久存储挂载，并注入执行目录身份迁移的 init container。"""
+        """构造 Sandbox Pod 规范：合并环境变量与运行时规格环境，按 inherit_env 与 workdir 选择临时或持久存储挂载，并注入初始化目标目录权限的 init container。"""
         pod_name = self._pod_name(sandbox_id)
         sandbox_env = merged_sandbox_env(self._sandbox_env, env) if inherit_env else {}
         sandbox_env.update(sandbox_runtime_environment(runtime_profile_name))
@@ -1985,7 +1905,6 @@ def _build_backend():
 runtime_profile_name = sandbox_runtime_profile()
 backend_impl, backend_name = _build_backend()
 sandbox_operation_pins = SandboxOperationPins()
-sandbox_quiescence_gate = SandboxQuiescenceGate()
 idle_reaper = SandboxIdleReaper(backend_impl, sandbox_operation_pins)
 
 
@@ -2038,34 +1957,27 @@ def health():
     dependencies=[Depends(require_provisioner_auth)],
 )
 def create_sandbox(payload: CreateSandboxRequest):
-    """创建或复用 Sandbox：受静默门控与 operation pin 保护，校验请求并把后端异常映射为 400/503/500，成功后刷新空闲活动时间。"""
+    """创建或复用 Sandbox：受 operation pin 保护，校验请求并把后端异常映射为 400/503/500，成功后刷新空闲活动时间。"""
+    sandbox_operation_pins.acquire(payload.sandbox_id)
     try:
-        sandbox_quiescence_gate.acquire_create()
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    try:
-        sandbox_operation_pins.acquire(payload.sandbox_id)
         try:
-            try:
-                # Backend.create() 已处理容器复用（先发现现有容器）
-                record = backend_impl.create(
-                    payload.sandbox_id,
-                    payload.thread_id,
-                    payload.uid,
-                    payload.env,
-                    workdir_path=payload.workdir_path,
-                    inherit_env=payload.inherit_env,
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            except SandboxCapacityError as exc:
-                raise HTTPException(status_code=503, detail=str(exc)) from exc
-            except Exception as exc:  # noqa: BLE001
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
-        finally:
-            sandbox_operation_pins.release(payload.sandbox_id)
+            # Backend.create() 已处理容器复用（先发现现有容器）
+            record = backend_impl.create(
+                payload.sandbox_id,
+                payload.thread_id,
+                payload.uid,
+                payload.env,
+                workdir_path=payload.workdir_path,
+                inherit_env=payload.inherit_env,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except SandboxCapacityError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
     finally:
-        sandbox_quiescence_gate.release_create()
+        sandbox_operation_pins.release(payload.sandbox_id)
     idle_reaper.touch(record.sandbox_id, generation=record.generation)
     return sandbox_response(record)
 
@@ -2128,108 +2040,6 @@ def list_sandboxes():
 
     sandboxes = [sandbox_response(record) for record in records]
     return ListSandboxesResponse(sandboxes=sandboxes, count=len(sandboxes))
-
-
-@app.post(
-    "/api/sandboxes/quiesce",
-    response_model=QuiesceSandboxesResponse,
-    dependencies=[Depends(require_provisioner_auth)],
-)
-def quiesce_sandboxes(timeout_seconds: int = 180):
-    """禁止新建运行时，删除全部 Sandbox 并等待权威枚举归零。"""
-    if timeout_seconds < 1 or timeout_seconds > 900:
-        raise HTTPException(status_code=400, detail="invalid quiesce timeout")
-    sandbox_quiescence_gate.begin()
-    deadline = time.monotonic() + timeout_seconds
-    deleted_ids: set[str] = set()
-    while True:
-        try:
-            records = backend_impl.list()
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        if not records:
-            return QuiesceSandboxesResponse(ok=True, deleted=len(deleted_ids))
-        remaining_seconds = deadline - time.monotonic()
-        if remaining_seconds <= 0:
-            raise HTTPException(
-                status_code=504,
-                detail="timed out waiting for sandbox runtimes to terminate",
-            )
-        try:
-            deleted_ids.update(
-                _delete_sandbox_records_for_quiescence(
-                    records,
-                    timeout_seconds=remaining_seconds,
-                )
-            )
-        except SandboxQuiesceTimeoutError as exc:
-            raise HTTPException(
-                status_code=504,
-                detail="timed out waiting for sandbox runtimes to terminate",
-            ) from exc
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
-
-
-def _delete_sandbox_records_for_quiescence(
-    records: list[SandboxRecord],
-    *,
-    timeout_seconds: float,
-) -> set[str]:
-    """在同一 deadline 内有界并行删除一次权威 Sandbox inventory。"""
-
-    if not records:
-        return set()
-    executor = ThreadPoolExecutor(
-        max_workers=min(sandbox_delete_concurrency(), len(records)),
-        thread_name_prefix="sandbox-quiesce",
-    )
-    futures = [
-        executor.submit(_delete_sandbox_record_for_quiescence, record)
-        for record in records
-    ]
-    try:
-        done, pending = wait(
-            futures,
-            timeout=max(0.0, timeout_seconds),
-            return_when=FIRST_EXCEPTION,
-        )
-        failed = next(
-            (future for future in done if future.exception() is not None),
-            None,
-        )
-        if failed is not None:
-            failed.result()
-        if pending:
-            raise SandboxQuiesceTimeoutError
-        return {
-            sandbox_id
-            for future in done
-            if (sandbox_id := future.result()) is not None
-        }
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-
-
-def _delete_sandbox_record_for_quiescence(record: SandboxRecord) -> str | None:
-    """带 operation pin 和 generation fence 删除一条 Sandbox inventory。"""
-
-    sandbox_operation_pins.begin_delete(record.sandbox_id)
-    try:
-        backend_impl.delete(
-            record.sandbox_id,
-            expected_generation=record.generation,
-        )
-    except SandboxGenerationMismatchError:
-        return None
-    finally:
-        sandbox_operation_pins.end_delete(record.sandbox_id)
-    idle_reaper.forget(
-        record.sandbox_id,
-        expected_generation=record.generation,
-    )
-    return record.sandbox_id
 
 
 @app.delete(

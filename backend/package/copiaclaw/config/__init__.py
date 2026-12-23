@@ -20,11 +20,6 @@ def get_int_env(name: str, default: int, *, minimum: int = 1) -> int:
     return value
 
 
-def get_legacy_storage_dir() -> Path:
-    """读取仅供一次性迁移使用的历史广域存储目录。"""
-    return Path(os.getenv("COPIACLAW_LEGACY_STORAGE_DIR", "legacy-saves"))
-
-
 def get_runtime_dir() -> Path:
     """读取可丢弃日志与缓存使用的当前进程运行目录。"""
     configured = os.getenv("COPIACLAW_RUNTIME_DIR")
@@ -64,7 +59,6 @@ __all__ = [
     "UserConfigSchema",
     "get_int_env",
     "get_runtime_dir",
-    "get_legacy_storage_dir",
     "get_skill_data_dir",
     "get_skill_projection_dir",
     "get_user_data_dir",
