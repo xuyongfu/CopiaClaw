@@ -7,3 +7,11 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+
+  # CI 代码固定且由测试进程与容器共用挂载目录；关闭开发热重载，避免文件监听重启
+  # 打断正在执行的 HTTP/SSE 集成测试。
+  api:
+    command: uv run --no-sync --no-dev uvicorn server.main:app --host 0.0.0.0 --port 5050 --timeout-graceful-shutdown 5
+
+  worker:
+    command: uv run --no-sync --no-dev python -m server.worker_main
