@@ -1,0 +1,9 @@
+# CI 专用 Compose 覆盖：Docker Hub 的 minio/minio 镜像已不可匿名拉取，
+# 使用兼容 MinIO S3 API、数据格式与 /minio/health/live 路由的社区维护镜像。
+services:
+  minio:
+    image: docker.io/pgsty/silo:RELEASE.2026-12-16T00-00-00Z
+    command: server /minio_data --address 0.0.0.0:9000 --console-address 0.0.0.0:9001
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
