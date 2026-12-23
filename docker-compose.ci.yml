@@ -15,3 +15,9 @@ services:
 
   worker:
     command: uv run --no-sync --no-dev python -m server.worker_main
+
+  # GHCR 是 All-in-One Sandbox 官方公开镜像仓库；Volcengine 北京镜像在 GitHub-hosted runner
+  # 上偶发不可达，CI 固定使用同一 1.11.0 版本的 GHCR 镜像。
+  sandbox-provisioner:
+    environment:
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-ghcr.io/agent-infra/sandbox:1.11.0}

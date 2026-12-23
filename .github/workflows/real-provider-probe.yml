@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 35
     env:
       COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
+      SANDBOX_IMAGE: ghcr.io/agent-infra/sandbox:1.11.0
       JWT_SECRET_KEY: probe-jwt-secret-at-least-thirty-two-characters
       API_KEY_DERIVATION_SECRET: probe-api-key-derivation-secret-at-least-32-chars
       SANDBOX_PROVISIONER_TOKEN: probe-sandbox-token-at-least-thirty-two-characters
