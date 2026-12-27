@@ -178,18 +178,18 @@ const mainList = computed(() => {
   })
 
   items.push({
-    name: '个人空间',
-    path: '/workspace',
-    icon: HardDrive,
-    activeIcon: HardDrive
-  })
-
-  items.push({
     name: '知识库 · 技能 · MCP',
     path: '/extensions',
     activePaths: ['/extensions'],
     icon: LibraryBig,
     activeIcon: LibraryBig
+  })
+
+  items.push({
+    name: '个人空间',
+    path: '/workspace',
+    icon: HardDrive,
+    activeIcon: HardDrive
   })
 
   if (userStore.isSuperAdmin) {
