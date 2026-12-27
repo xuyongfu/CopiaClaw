@@ -185,7 +185,7 @@ const mainList = computed(() => {
   })
 
   items.push({
-    name: '知识库 · 技能',
+    name: '知识库 · 技能 · MCP',
     path: '/extensions',
     activePaths: ['/extensions'],
     icon: LibraryBig,

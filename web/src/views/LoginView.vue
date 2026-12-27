@@ -267,9 +267,12 @@
     <!-- 页面底部：版权信息等 -->
     <footer class="page-footer">
       <div class="footer-links">
-        <a href="https://github.com/jerry1993-tech/CopiaClaw" target="_blank">联系我们</a>
-        <span class="divider">|</span>
-        <a href="https://github.com/jerry1993-tech/CopiaClaw" target="_blank">使用帮助</a>
+        <a
+          href="https://jerry1993-tech.github.io/"
+          target="_blank"
+          rel="noopener noreferrer"
+          >联系我们</a
+        >
       </div>
       <div class="copyright">
         &copy; {{ new Date().getFullYear() }} {{ brandName }}. All Rights Reserved.
@@ -1081,7 +1084,6 @@ onUnmounted(() => {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 16px;
   margin-bottom: 8px;
 
   a {
@@ -1090,11 +1092,6 @@ onUnmounted(() => {
     &:hover {
       color: var(--main-color);
     }
-  }
-
-  .divider {
-    color: var(--gray-300);
-    font-size: 12px;
   }
 }
 
