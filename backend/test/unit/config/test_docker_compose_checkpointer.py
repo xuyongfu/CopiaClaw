@@ -150,6 +150,26 @@ def test_worker_starts_owned_entrypoint_in_development_and_production():
         assert "python -m server.worker_main" in compose["services"]["worker"]["command"]
 
 
+def test_api_and_worker_wait_for_healthy_milvus_in_development_and_production():
+    """依赖 Milvus 的 API 与 worker 必须等待向量服务健康后再创建。"""
+    project_root = _project_root()
+    for filename in ("docker-compose.yml", "docker-compose.prod.yml"):
+        compose = yaml.safe_load((project_root / filename).read_text())
+        for service in ("api", "worker"):
+            assert compose["services"][service]["depends_on"]["milvus"] == {"condition": "service_healthy"}
+
+
+def test_milvus_waits_for_healthy_etcd_and_minio_in_development_and_production():
+    """Milvus 必须在元数据协调与对象存储健康后再启动。"""
+    project_root = _project_root()
+    for filename in ("docker-compose.yml", "docker-compose.prod.yml"):
+        compose = yaml.safe_load((project_root / filename).read_text())
+        assert compose["services"]["milvus"]["depends_on"] == {
+            "etcd": {"condition": "service_healthy"},
+            "minio": {"condition": "service_healthy"},
+        }
+
+
 def test_arq_dependency_changes_trigger_real_dispatch_regression():
     """单独升级依赖也必须触发拥有 ARQ 适配语义的真实 Redis gate。"""
     project_root = _project_root()

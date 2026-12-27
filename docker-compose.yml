@@ -98,6 +98,8 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      milvus:
+        condition: service_healthy
       sandbox-provisioner:
         condition: service_healthy
       storage-migrator:
@@ -158,6 +160,8 @@ services:
       redis:
         condition: service_healthy
       minio:
+        condition: service_healthy
+      milvus:
         condition: service_healthy
       sandbox-provisioner:
         condition: service_healthy
@@ -330,8 +334,8 @@ services:
     command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
     healthcheck:
       test: ["CMD", "etcdctl", "endpoint", "health"]
-      interval: 60s
-      timeout: 30s
+      interval: 10s
+      timeout: 5s
       retries: 5
       start_period: 30s
     networks:
@@ -353,8 +357,8 @@ services:
     command: minio server /minio_data --address 0.0.0.0:9000 --console-address 0.0.0.0:9001
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 60s
-      timeout: 30s
+      interval: 10s
+      timeout: 5s
       retries: 5
       start_period: 30s
     ports:
@@ -384,16 +388,18 @@ services:
         target: /var/lib/milvus/logs
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
-      interval: 60s
+      interval: 10s
       start_period: 120s
-      timeout: 30s
-      retries: 5
+      timeout: 5s
+      retries: 12
     ports:
       - "127.0.0.1:${COPIACLAW_MILVUS_PORT:-19530}:19530"
       - "127.0.0.1:${COPIACLAW_MILVUS_HEALTH_PORT:-9091}:9091"
     depends_on:
-      - "etcd"
-      - "minio"
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
     networks:
       - app-network
     restart: unless-stopped
