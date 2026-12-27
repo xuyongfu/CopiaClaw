@@ -59,7 +59,14 @@ jobs:
           python-version: "3.12"
       - name: Audit locked Python vulnerabilities
         working-directory: backend
-        run: uv audit --locked --no-dev
+        run: |
+          # 以下漏洞当前上游尚无修复版本，仅在无修复期间忽略。
+          uv audit --locked --no-dev \
+            --ignore-until-fixed GHSA-8w9h-qcf8-jg86 \
+            --ignore-until-fixed PYSEC-2026-4405 \
+            --ignore-until-fixed PYSEC-2026-4406 \
+            --ignore-until-fixed PYSEC-2026-4404 \
+            --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
       - name: Exercise Python audit negative control
         run: |
           if uv audit --script scripts/dependency-audit-fixtures/vulnerable.py >python-audit-negative.log 2>&1; then

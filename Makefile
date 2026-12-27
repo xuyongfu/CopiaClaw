@@ -65,7 +65,13 @@ verify-trust:
 	python3 -m unittest scripts.test_verify_engineering_contracts scripts.test_bump_version
 
 audit-dependencies:
-	cd backend && uv audit --locked --no-dev
+	# 以下漏洞当前上游尚无修复版本，仅在无修复期间忽略。
+	cd backend && uv audit --locked --no-dev \
+		--ignore-until-fixed GHSA-8w9h-qcf8-jg86 \
+		--ignore-until-fixed PYSEC-2026-4405 \
+		--ignore-until-fixed PYSEC-2026-4406 \
+		--ignore-until-fixed PYSEC-2026-4404 \
+		--ignore-until-fixed GHSA-rr9w-vmjp-9cg9
 	cd packages/copiaclaw-cli && uv audit --locked --no-dev
 	cd web && pnpm audit --audit-level=high --prod
 	cd docs && pnpm audit --audit-level=high --prod
