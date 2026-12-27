@@ -24,6 +24,9 @@ class BumpVersionScriptTests(unittest.TestCase):
                 'name = "copiaclaw"\nversion = "1.0.0b1"\n\n'
                 'name = "copiaclaw-workspace"\nversion = "1.0.0b1"\n'
             ),
+            "packages/copiaclaw-cli/pyproject.toml": 'version = "1.0.0.beta1"\n',
+            "packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py": '__version__ = "1.0.0.beta1"\n',
+            "packages/copiaclaw-cli/uv.lock": 'name = "copiaclaw-cli"\nversion = "1.0.0b1"\n',
             "web/package.json": '{\n  "version": "1.0.0.beta1"\n}\n',
             "docker-compose.yml": "\n".join(
                 f"image: ${{COMPOSE_PROJECT_NAME:-copiaclaw}}-{name}:${{COPIACLAW_VERSION:-1.0.0.beta1}}"
@@ -84,6 +87,9 @@ class BumpVersionScriptTests(unittest.TestCase):
                 "backend/package/pyproject.toml",
                 "backend/pyproject.toml",
                 "backend/uv.lock",
+                "packages/copiaclaw-cli/pyproject.toml",
+                "packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py",
+                "packages/copiaclaw-cli/uv.lock",
                 "web/package.json",
                 "docker-compose.yml",
                 "docker-compose.prod.yml",
@@ -126,6 +132,15 @@ class BumpVersionScriptTests(unittest.TestCase):
                 'version = "1.0.0.dev2"',
                 (root / "backend/package/pyproject.toml").read_text(),
             )
+            for relative_path in (
+                "packages/copiaclaw-cli/pyproject.toml",
+                "packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py",
+                "packages/copiaclaw-cli/uv.lock",
+            ):
+                content = (root / relative_path).read_text()
+                self.assertIn("1.0.0.dev2", content, relative_path)
+                self.assertNotIn("1.0.0.beta1", content, relative_path)
+                self.assertNotIn("1.0.0b1", content, relative_path)
             for relative_path in (
                 "README.md",
                 "README.en.md",

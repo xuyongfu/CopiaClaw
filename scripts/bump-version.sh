@@ -31,12 +31,13 @@ set -euo pipefail
 # 3. 脚本运行后必须检查:
 #    - git diff，确认只有预期版本文件变化。
 #    - backend/package/pyproject.toml、backend/pyproject.toml、web/package.json、
-#      docker-compose*.yml、backend/uv.lock 中的 CopiaClaw 版本一致。
+#      docker-compose*.yml、backend/uv.lock 以及 packages/copiaclaw-cli 的
+#      pyproject.toml、__init__.py、uv.lock 中的版本一致。
 #    - dev 模式下 README.md、README.en.md、docs/intro/quick-start.md 和文档首页
 #      不应被更新。
 #
 # 4. 必须先提交版本更新，再创建 tag。tag 要指向包含版本更新的提交:
-#    git add backend/package/pyproject.toml backend/pyproject.toml backend/uv.lock docker-compose.yml docker-compose.prod.yml web/package.json
+#    git add backend/package/pyproject.toml backend/pyproject.toml backend/uv.lock docker-compose.yml docker-compose.prod.yml web/package.json packages/copiaclaw-cli/pyproject.toml packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py packages/copiaclaw-cli/uv.lock
 #    git commit -m 'chore(release): 升级版本到 1.0.0.dev2'
 #    git tag v1.0.0.dev2
 #
@@ -103,6 +104,9 @@ echo "  - web/package.json"
 echo "  - docker-compose.yml"
 echo "  - docker-compose.prod.yml"
 echo "  - backend/uv.lock"
+echo "  - packages/copiaclaw-cli/pyproject.toml"
+echo "  - packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py"
+echo "  - packages/copiaclaw-cli/uv.lock"
 if [ "$DEV_MODE" = false ]; then
     echo "  - README.md"
     echo "  - README.en.md"
@@ -161,7 +165,22 @@ perl -0pi -e "s/(^name = \"copiaclaw-workspace\"\nversion = \")[^\"]+/\${1}${NEW
     "${PROJECT_ROOT}/backend/uv.lock"
 
 # -----------------------------------------------------------------------------
-# 6. 更新文档中的版本引用
+# 6. 更新 CLI 包版本与锁文件
+# -----------------------------------------------------------------------------
+echo "→ 更新 packages/copiaclaw-cli/pyproject.toml"
+perl -pi -e "s/^version = \"[^\"]+\"/version = \"${NEW_VERSION}\"/" \
+    "${PROJECT_ROOT}/packages/copiaclaw-cli/pyproject.toml"
+
+echo "→ 更新 packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py"
+perl -pi -e "s/^(__version__ = \")[^\"]+\"/\${1}${NEW_VERSION}\"/" \
+    "${PROJECT_ROOT}/packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py"
+
+echo "→ 更新 packages/copiaclaw-cli/uv.lock"
+perl -0pi -e "s/(^name = \"copiaclaw-cli\"\nversion = \")[^\"]+/\${1}${NEW_VERSION}/m" \
+    "${PROJECT_ROOT}/packages/copiaclaw-cli/uv.lock"
+
+# -----------------------------------------------------------------------------
+# 7. 更新文档中的版本引用
 # -----------------------------------------------------------------------------
 # 只替换 git clone 命令中的版本标签（确保总是指向最新版本）
 # 发布历史记录（如 [2026/04/01] v0.6.1 版本发布）不修改，保持为历史版本记录
@@ -190,7 +209,7 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# 7. 验证
+# 8. 验证
 # -----------------------------------------------------------------------------
 echo ""
 echo "版本号升级完成，验证结果:"
@@ -204,6 +223,15 @@ grep -E "^version = \"" "${PROJECT_ROOT}/backend/pyproject.toml" | head -1 | sed
 
 echo "  web/package.json:"
 grep -E '"version"' "${PROJECT_ROOT}/web/package.json" | head -1 | sed 's/^/    /'
+
+echo "  packages/copiaclaw-cli/pyproject.toml:"
+grep -E "^version = \"" "${PROJECT_ROOT}/packages/copiaclaw-cli/pyproject.toml" | head -1 | sed 's/^/    /'
+
+echo "  packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py:"
+grep -E "^__version__ = \"" "${PROJECT_ROOT}/packages/copiaclaw-cli/src/copiaclaw_cli/__init__.py" | head -1 | sed 's/^/    /'
+
+echo "  packages/copiaclaw-cli/uv.lock:"
+grep -A1 '^name = "copiaclaw-cli"' "${PROJECT_ROOT}/packages/copiaclaw-cli/uv.lock" | tail -1 | sed 's/^/    /'
 
 echo "  docker-compose.yml (api):"
 grep -E "image: .*api:.*COPIACLAW_VERSION" "${PROJECT_ROOT}/docker-compose.yml" | head -1 | sed 's/^/    /'

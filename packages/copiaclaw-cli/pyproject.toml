@@ -7,18 +7,17 @@ name = "copiaclaw-cli"
 version = "1.0.0"
 description = "CopiaClaw command line client"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 authors = [{ name = "Wenjie Zhang" }]
 license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["copiaclaw", "cli", "rag", "knowledge-base", "agent"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
     "Topic :: Utilities",
 ]
 dependencies = [

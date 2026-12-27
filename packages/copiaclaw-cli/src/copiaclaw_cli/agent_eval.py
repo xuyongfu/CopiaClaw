@@ -36,10 +36,23 @@ def _env(name: str, default: str | None = None) -> str | None:
 
 
 def build_langfuse_client() -> Langfuse:
-    """按 LANGFUSE_* 环境变量构造 Langfuse 客户端；仅当设置 LANGFUSE_BASE_URL 时传入 host。"""
+    """按 LANGFUSE_* 环境变量构造 Langfuse 客户端；缺少凭据时显式报错。"""
+    public_key = _env("LANGFUSE_PUBLIC_KEY")
+    secret_key = _env("LANGFUSE_SECRET_KEY")
+    missing = [
+        name
+        for name, value in (
+            ("LANGFUSE_PUBLIC_KEY", public_key),
+            ("LANGFUSE_SECRET_KEY", secret_key),
+        )
+        if not value
+    ]
+    if missing:
+        raise AgentEvalError(f"缺少 Langfuse 环境变量: {', '.join(missing)}")
+
     kwargs: dict[str, Any] = {
-        "public_key": _env("LANGFUSE_PUBLIC_KEY"),
-        "secret_key": _env("LANGFUSE_SECRET_KEY"),
+        "public_key": public_key,
+        "secret_key": secret_key,
     }
     host = _env("LANGFUSE_BASE_URL")
     if host:

@@ -1,6 +1,5 @@
-# 后端单元测试 CI：此前后端 pytest 从未接入 CI，改动回归无人把关。
-# 本工作流在 push/PR 时运行 unit 层测试（不依赖 docker 服务）。
-name: Backend Unit Tests
+# 后端与 CLI 单元测试 CI：在 push/PR 时运行 unit 层测试（不依赖 docker 服务）。
+name: Backend and CLI Unit Tests
 
 on:
   pull_request:
@@ -8,6 +7,7 @@ on:
       - '.env.template'
       - 'backend/**'
       - 'backend/pyproject.toml'
+      - 'packages/copiaclaw-cli/**'
       - 'docker/**'
       - 'docker-compose.yml'
       - 'docker-compose.prod.yml'
@@ -24,6 +24,7 @@ on:
       - '.env.template'
       - 'backend/**'
       - 'backend/pyproject.toml'
+      - 'packages/copiaclaw-cli/**'
       - 'docker/**'
       - 'docker-compose.yml'
       - 'docker-compose.prod.yml'
@@ -62,6 +63,37 @@ jobs:
 
       - name: Run complete unit inventory
         run: uv run pytest test/unit -m 'not slow' -q
+
+  cli-tests:
+    name: CLI tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13']
+    defaults:
+      run:
+        working-directory: packages/copiaclaw-cli
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.6"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install CLI dependencies
+        run: uv sync --locked --group test
+
+      - name: Run CLI tests
+        run: uv run --locked --no-sync pytest -q
 
   powershell-security-contract:
     name: PowerShell security environment contract

@@ -9,7 +9,13 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from copiaclaw_cli.agent_eval import AgentEvalError, AgentEvalOptions, extract_query, run_langfuse_agent_experiment
+from copiaclaw_cli.agent_eval import (
+    AgentEvalError,
+    AgentEvalOptions,
+    build_langfuse_client,
+    extract_query,
+    run_langfuse_agent_experiment,
+)
 from copiaclaw_cli.config import ConfigStore, Remote
 
 
@@ -107,6 +113,15 @@ class FakeCopiaClawClient:
 def _console():
     """创建写入内存缓冲区且非终端模式的 Console。"""
     return Console(file=io.StringIO(), force_terminal=False)
+
+
+def test_build_langfuse_client_requires_credentials(monkeypatch):
+    """验证缺少 Langfuse 凭据环境变量时在构造客户端前抛出明确错误。"""
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+
+    with pytest.raises(AgentEvalError, match="LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY"):
+        build_langfuse_client()
 
 
 def test_extract_query_supports_string_and_common_fields():
