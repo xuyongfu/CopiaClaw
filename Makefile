@@ -74,7 +74,6 @@ audit-dependencies:
 		--ignore-until-fixed GHSA-rr9w-vmjp-9cg9
 	cd packages/copiaclaw-cli && uv audit --locked --no-dev
 	cd web && pnpm audit --audit-level=high --prod
-	cd docs && pnpm audit --audit-level=high --prod
 	@if uv audit --script scripts/dependency-audit-fixtures/vulnerable.py > /tmp/copiaclaw-python-audit-negative.log 2>&1; then echo "Expected the vulnerable Python fixture to fail"; exit 1; fi
 	grep -q "aiohttp 3.14.1 has" /tmp/copiaclaw-python-audit-negative.log
 	grep -q "GHSA-cq5v-8q36-5273" /tmp/copiaclaw-python-audit-negative.log

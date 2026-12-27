@@ -6,6 +6,7 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@opencode-ai/models@0.0.55'
+  - markdown-it@15.2.2
 
 overrides:
   brace-expansion: 5.0.9
@@ -16,5 +17,10 @@ overrides:
   lodash-es: 4.18.1
   nanoid: 3.3.18
   postcss: 8.5.26
-  undici: 6.28.0
+  domutils: 4.1.2
+  parse5: 8.1.1
+  probe-image-size: 7.5.0
+  source-map-js: 1.3.0
+  markmap-lib>markdown-it: 14.3.3
+  undici: 6.29.1
   yaml: 2.8.3

@@ -13,9 +13,6 @@ on:
       - "web/package.json"
       - "web/pnpm-lock.yaml"
       - "web/pnpm-workspace.yaml"
-      - "docs/package.json"
-      - "docs/pnpm-lock.yaml"
-      - "docs/pnpm-workspace.yaml"
       - "scripts/dependency-audit-fixtures/**"
   push:
     tags: ['v[0-9]*']
@@ -31,9 +28,6 @@ on:
       - "web/package.json"
       - "web/pnpm-lock.yaml"
       - "web/pnpm-workspace.yaml"
-      - "docs/package.json"
-      - "docs/pnpm-lock.yaml"
-      - "docs/pnpm-workspace.yaml"
       - "scripts/dependency-audit-fixtures/**"
   workflow_dispatch:
 
@@ -89,10 +83,6 @@ jobs:
     name: Node.js production vulnerabilities
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        project: [web, docs]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -102,7 +92,7 @@ jobs:
         with:
           node-version: 22
       - name: Audit locked Node.js production dependencies
-        working-directory: ${{ matrix.project }}
+        working-directory: web
         run: pnpm audit --audit-level=high --prod
       - name: Exercise Node.js audit negative control
         run: |

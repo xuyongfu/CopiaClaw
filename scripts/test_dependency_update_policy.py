@@ -23,7 +23,6 @@ def verify_policy(root: Path) -> list[str]:
         ("uv", "/backend", "/backend"),
         ("uv", "/packages/copiaclaw-cli", "/packages/copiaclaw-cli"),
         ("npm", "/web", "/web"),
-        ("npm", "/docs", "/docs"),
         ("docker", None, "docker"),
         ("docker-compose", None, "docker-compose"),
         ("github-actions", None, "GitHub Actions"),
@@ -52,9 +51,6 @@ def verify_policy(root: Path) -> list[str]:
         '"web/package.json"',
         '"web/pnpm-lock.yaml"',
         '"web/pnpm-workspace.yaml"',
-        '"docs/package.json"',
-        '"docs/pnpm-lock.yaml"',
-        '"docs/pnpm-workspace.yaml"',
         '"scripts/dependency-audit-fixtures/**"',
     )
     pull_request_paths = workflow.split("  pull_request:\n", 1)[-1].split(
