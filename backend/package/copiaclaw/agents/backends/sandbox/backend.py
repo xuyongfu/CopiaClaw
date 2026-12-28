@@ -14,6 +14,7 @@ import base64
 import hashlib
 import json
 import os
+import shlex
 import uuid
 from contextlib import aclosing, suppress
 from datetime import datetime
@@ -22,6 +23,7 @@ from typing import Any
 
 import httpx
 from deepagents.backends.protocol import (
+    ASYNC_GREP_TIMEOUT,
     EditResult,
     ExecuteResponse,
     FileDownloadResponse,
@@ -55,6 +57,156 @@ _DOCUMENT_READ_ERROR = (
     "read_file does not support PDF or Office documents. Use ocr_parse_file to convert the file to Markdown first."
 )
 _BINARY_READ_ERROR = "read_file only supports UTF-8 text and image files. This file type is not supported."
+
+_SANDBOX_TRUNCATION_MARKER = "[... Observation truncated due to length ...]"
+
+_GREP_TRANSPORT_SCRIPT = """
+import base64, json, subprocess, sys
+
+command = base64.b64decode(sys.argv[1]).decode("utf-8")
+process = subprocess.Popen(command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+for line in process.stdout:
+    if line.endswith(b"\\n"):
+        line = line[:-1]
+    sys.stdout.write(json.dumps({"line": base64.b64encode(line).decode("ascii")}) + "\\n")
+code = process.wait()
+sys.stdout.write(json.dumps({"exit_code": code}) + "\\n")
+sys.exit(code if code >= 0 else 1)
+"""
+
+
+_GREP_PATH_GLOB_SCRIPT = """python3 -c "
+import base64, glob, os, sys
+
+search_path = base64.b64decode('__PATH_B64__').decode('utf-8')
+glob_pat = base64.b64decode('__GLOB_B64__').decode('utf-8')
+pattern = base64.b64decode('__PATTERN_B64__').decode('utf-8')
+max_count = __MAX_COUNT__
+
+if os.path.isdir(search_path):
+    os.chdir(search_path)
+    rel_glob = glob_pat.lstrip('/')
+    if any(seg == '..' for seg in rel_glob.replace(chr(92), '/').split('/')):
+        sys.exit(2)
+    real_root = os.path.realpath(search_path)
+    targets = []
+    for rel in sorted(glob.glob(rel_glob, recursive=True)):
+        real_open = os.path.realpath(rel)
+        if real_open != real_root and not real_open.startswith(real_root + os.sep):
+            continue
+        display = os.path.join(search_path, os.path.relpath(real_open, real_root))
+        targets.append((real_open, display))
+else:
+    targets = [(search_path, search_path)]
+
+for open_path, display_path in targets:
+    try:
+        with open(open_path, 'r', encoding='utf-8', errors='ignore') as handle:
+            for line_number, line in enumerate(handle, 1):
+                if pattern in line:
+                    record = display_path + chr(0) + str(line_number) + ':' + line.rstrip(chr(10))
+                    sys.stdout.write(record + chr(10))
+                    if max_count is not None:
+                        max_count -= 1
+                        if max_count < 0:
+                            sys.exit(0)
+    except OSError:
+        pass
+" 2>/dev/null"""
+
+
+def _build_grep_command(pattern: str, path: str, glob: str | None, max_count: int | None) -> str:
+    """构造沙箱 grep 命令：basename glob 走 GNU grep，含路径 glob 走本地 Python 扫描。"""
+    if glob and "/" in glob:
+        return (
+            _GREP_PATH_GLOB_SCRIPT.replace("__PATH_B64__", base64.b64encode(path.encode("utf-8")).decode("ascii"))
+            .replace("__GLOB_B64__", base64.b64encode(glob.encode("utf-8")).decode("ascii"))
+            .replace("__PATTERN_B64__", base64.b64encode(pattern.encode("utf-8")).decode("ascii"))
+            .replace("__MAX_COUNT__", "None" if max_count is None else str(int(max_count)))
+        )
+    search_path = shlex.quote(path)
+    pattern_escaped = shlex.quote(pattern)
+    glob_pattern = f"--include={shlex.quote(glob)}" if glob else ""
+    base = f"grep -rHnFZ {glob_pattern} -e {pattern_escaped} {search_path} 2>/dev/null"
+    if max_count is not None:
+        return f"{base} | head -n {int(max_count) + 1} || true"
+    return f"{base} || true"
+
+
+def _wrap_grep_command(command: str) -> str:
+    """将 grep 命令包装为 JSONL/base64 回传协议，避免沙盒传输剥离 NUL 分隔符。"""
+    encoded_command = base64.b64encode(command.encode("utf-8")).decode("ascii")
+    encoded_script = base64.b64encode(_GREP_TRANSPORT_SCRIPT.encode("utf-8")).decode("ascii")
+    return (
+        f"python3 -c \"import base64;exec(base64.b64decode('{encoded_script}'))\" "
+        f"{shlex.quote(encoded_command)}"
+    )
+
+
+def _parse_wrapped_grep_response(response: ExecuteResponse, path: str, max_count: int | None) -> GrepResult:
+    """解析 JSONL/base64 回传的 grep 响应，并恢复原始 NUL 分隔记录。"""
+    raw_lines: list[str] = []
+    protocol_exit_code: int | None = None
+    truncated = response.truncated
+    server_truncated = False
+    chunks = response.output.splitlines()
+    for index, chunk in enumerate(chunks):
+        if not chunk:
+            continue
+        if _SANDBOX_TRUNCATION_MARKER in chunk:
+            truncated = True
+            server_truncated = True
+            chunk = chunk.split(_SANDBOX_TRUNCATION_MARKER, 1)[0]
+            if not chunk.strip():
+                break
+        try:
+            record = json.loads(chunk)
+        except json.JSONDecodeError:
+            if truncated and (server_truncated or index == len(chunks) - 1):
+                break
+            return GrepResult(error=f"Path '{path}': {chunk}")
+        if not isinstance(record, dict):
+            return GrepResult(error=f"Path '{path}': {chunk}")
+        if "line" in record:
+            encoded_line = record["line"]
+            if not isinstance(encoded_line, str):
+                return GrepResult(error=f"Path '{path}': {chunk}")
+            try:
+                line = base64.b64decode(encoded_line, validate=True).decode("utf-8", errors="replace")
+            except (TypeError, ValueError):
+                return GrepResult(error=f"Path '{path}': {chunk}")
+            raw_lines.append(line)
+        elif "exit_code" in record:
+            if not isinstance(record["exit_code"], int):
+                return GrepResult(error=f"Path '{path}': {chunk}")
+            protocol_exit_code = record["exit_code"]
+        else:
+            return GrepResult(error=f"Path '{path}': {chunk}")
+        if server_truncated:
+            break
+    output = "\n".join(raw_lines).rstrip("\n")
+    effective_exit_code = protocol_exit_code
+    if effective_exit_code is None or (response.exit_code not in (None, 0) and effective_exit_code == 0):
+        effective_exit_code = response.exit_code
+    if effective_exit_code is not None and effective_exit_code != 0:
+        detail = output.strip() if output else f"exit code {effective_exit_code}"
+        return GrepResult(error=f"Path '{path or '.'}': {detail}")
+    if not output:
+        return GrepResult(matches=[], truncated=truncated)
+    matches: list[GrepMatch] = []
+    parse_error: str | None = None
+    for line in output.split("\n"):
+        try:
+            file_path, rest = line.split("\0", 1)
+            line_num_str, text = rest.split(":", 1)
+            matches.append({"path": file_path, "line": int(line_num_str), "text": text})
+        except ValueError:
+            parse_error = line
+    if parse_error is not None and not matches:
+        return GrepResult(error=f"Path '{path or '.'}': {parse_error}")
+    if max_count is not None and len(matches) > max_count:
+        return GrepResult(matches=matches[:max_count], truncated=True)
+    return GrepResult(matches=matches, truncated=truncated)
 
 
 def _read_file_kind(path: str) -> str:
@@ -604,7 +756,8 @@ class ProvisionerSandboxBackend(BaseSandbox):
         输出在返回前会被归一化为文本，并截断到配置的最大负载大小。
         """
         try:
-            kwargs: dict[str, Any] = {"command": command}
+            # 关闭沙箱服务端 30000 字符截断，统一由 _max_output_bytes 控制并标记 truncated。
+            kwargs: dict[str, Any] = {"command": command, "truncate": False}
             if timeout is not None:
                 kwargs["timeout"] = timeout
                 kwargs["hard_timeout"] = timeout
@@ -774,6 +927,17 @@ finally:
 
         return EditResult(path=normalized_path, occurrences=count if replace_all else 1)
 
+    def _grep_path(
+        self,
+        pattern: str,
+        search_path: str,
+        glob: str | None,
+        max_count: int | None,
+    ) -> GrepResult:
+        """在单个搜索根执行 grep，并解码不依赖裸 NUL 传输的响应。"""
+        command = _wrap_grep_command(_build_grep_command(pattern, search_path, glob, max_count))
+        return _parse_wrapped_grep_response(self.execute(command), search_path, max_count)
+
     def grep(
         self,
         pattern: str,
@@ -802,7 +966,7 @@ finally:
                     break
             else:
                 remaining = None
-            result = super().grep(pattern=pattern, path=search_path, glob=glob, max_count=remaining)
+            result = self._grep_path(pattern, search_path, glob, remaining)
             if result.error:
                 return result
             matches.extend(result.matches or [])
@@ -812,6 +976,35 @@ finally:
             matches = matches[:max_count]
             truncated = True
         return GrepResult(matches=self._filter_readable_matches(matches), truncated=truncated)
+
+    async def agrep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+    ) -> GrepResult:
+        """异步 grep 在工作线程复用同步路径校验、编码协议与解析逻辑。"""
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self.grep, pattern, path, glob, max_count=max_count),
+                timeout=ASYNC_GREP_TIMEOUT,
+            )
+        except TimeoutError:
+            logger.warning(
+                "agrep timed out after %ds (pattern=%r, path=%r, glob=%r)",
+                ASYNC_GREP_TIMEOUT,
+                pattern,
+                path,
+                glob,
+            )
+            return GrepResult(
+                error=(
+                    f"Error: grep timed out after {ASYNC_GREP_TIMEOUT}s. "
+                    "Try a more specific pattern or a narrower path."
+                ),
+            )
 
     def glob(self, pattern: str, path: str = "/") -> GlobResult:
         """返回允许访问的沙箱路径下匹配 glob 模式的文件。"""

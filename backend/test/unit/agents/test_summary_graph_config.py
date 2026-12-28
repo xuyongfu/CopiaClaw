@@ -8,7 +8,13 @@ import pytest
 
 from copiaclaw.agents.buildin.chatbot import graph as chatbot_graph
 from copiaclaw.agents.buildin.subagent import graph as subagent_graph
+from copiaclaw.agents.context import DEFAULT_TOOL_RESULT_EVICTION_K_TOKENS
 from copiaclaw.agents.middlewares import summary as summary_module
+
+
+def test_default_tool_result_eviction_threshold_is_8k_tokens() -> None:
+    """验证工具结果驱逐默认预算保持为 8K tokens。"""
+    assert DEFAULT_TOOL_RESULT_EVICTION_K_TOKENS == 8
 
 
 def _context(summary_threshold: int = 123) -> SimpleNamespace:

@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import gc
 import hashlib
+import json
+import subprocess
 import threading
 import weakref
 from types import MethodType, SimpleNamespace
@@ -12,7 +14,7 @@ from types import MethodType, SimpleNamespace
 import pytest
 import copiaclaw.agents.backends.sandbox.backend as sandbox_backend_module
 from deepagents.backends import CompositeBackend
-from deepagents.backends.protocol import GlobResult, GrepResult, ReadResult
+from deepagents.backends.protocol import ExecuteResponse, GlobResult, GrepResult, ReadResult
 from deepagents.backends.sandbox import MAX_BINARY_BYTES
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolRuntime
@@ -1485,24 +1487,277 @@ def test_provisioner_grep_applies_global_max_count_across_roots(monkeypatch) -> 
     backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
     grep_calls: list[dict] = []
 
-    def _super_grep(self, pattern, path=None, glob=None, *, max_count=None):
-        """模拟基类 grep，按路径返回匹配项并按 max_count 截断。"""
-        grep_calls.append({"path": path, "max_count": max_count})
-        count = 3 if path == "/home/gem/user-data" else 2
-        matches = [{"path": f"{path}/file-{index}.md", "line": 1, "text": pattern} for index in range(count)]
+    def _grep_path(self, pattern, search_path, glob, max_count):
+        """模拟单根 grep，按路径返回匹配项并按 max_count 截断。"""
+        grep_calls.append({"path": search_path, "max_count": max_count})
+        count = 3 if search_path == "/home/gem/user-data" else 2
+        matches = [{"path": f"{search_path}/file-{index}.md", "line": 1, "text": pattern} for index in range(count)]
         truncated = False
         if max_count is not None and len(matches) > max_count:
             matches = matches[:max_count]
             truncated = True
         return GrepResult(matches=matches, truncated=truncated)
 
-    monkeypatch.setattr(sandbox_backend_module.BaseSandbox, "grep", _super_grep)
+    monkeypatch.setattr(ProvisionerSandboxBackend, "_grep_path", _grep_path)
 
     result = backend.grep("NEEDLE", path="/", max_count=4)
 
     assert grep_calls == [{"path": "/home/gem/user-data", "max_count": 4}, {"path": "/home/gem/skills", "max_count": 1}]
     assert len(result.matches) == 4
     assert result.truncated is True
+
+
+def _install_local_grep_execute(monkeypatch, backend, root) -> None:
+    """把沙盒执行替换为本地 shell，并模拟传输层剥离 NUL 字节。"""
+    monkeypatch.setattr(backend, "_readable_search_paths", lambda _path: [str(root)])
+    monkeypatch.setattr(backend, "_filter_readable_matches", lambda matches: matches)
+
+    def execute(command):
+        """在本地执行包装后的 grep 命令，并删除返回输出中的 NUL。"""
+        completed = subprocess.run(command, shell=True, capture_output=True, text=True, check=False)
+        return ExecuteResponse(output=completed.stdout.replace("\0", ""), exit_code=completed.returncode)
+
+    monkeypatch.setattr(backend, "execute", execute)
+
+
+def test_provisioner_grep_survives_sandbox_nul_stripping(monkeypatch, tmp_path) -> None:
+    """验证传输层剥离 NUL 后 grep 仍能正确解析路径、行号与含冒号文件名。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    first_file = tmp_path / "first.md"
+    colon_file = tmp_path / "report:2025.md"
+    first_file.write_text("intro\nNEEDLE 2025\n", encoding="utf-8")
+    colon_file.write_text("NEEDLE line\nsecond NEEDLE\n", encoding="utf-8")
+    _install_local_grep_execute(monkeypatch, backend, tmp_path)
+
+    result = backend.grep("NEEDLE", path=str(tmp_path))
+
+    assert result.error is None
+    assert sorted(result.matches or [], key=lambda item: (item["path"], item["line"])) == [
+        {"path": str(first_file), "line": 2, "text": "NEEDLE 2025"},
+        {"path": str(colon_file), "line": 1, "text": "NEEDLE line"},
+        {"path": str(colon_file), "line": 2, "text": "second NEEDLE"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_provisioner_agrep_survives_sandbox_nul_stripping(monkeypatch, tmp_path) -> None:
+    """验证异步 grep 复用同一编码协议，不因传输层剥离 NUL 返回解析错误。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    needle_file = tmp_path / "async.md"
+    needle_file.write_text("heading\nNEEDLE async\n", encoding="utf-8")
+    _install_local_grep_execute(monkeypatch, backend, tmp_path)
+
+    result = await backend.agrep("NEEDLE", path=str(tmp_path))
+
+    assert result.error is None
+    assert result.matches == [{"path": str(needle_file), "line": 2, "text": "NEEDLE async"}]
+
+
+@pytest.mark.asyncio
+async def test_provisioner_agrep_applies_global_max_count_across_roots(monkeypatch) -> None:
+    """验证异步 grep 同样按剩余全局 max_count 逐根执行并传播截断标记。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    grep_calls: list[dict] = []
+
+    def _grep_path(self, pattern, search_path, glob, max_count):
+        """模拟单根 grep，按路径返回匹配项并按 max_count 截断。"""
+        grep_calls.append({"path": search_path, "max_count": max_count})
+        count = 3 if search_path == "/home/gem/user-data" else 2
+        matches = [{"path": f"{search_path}/file-{index}.md", "line": 1, "text": pattern} for index in range(count)]
+        truncated = max_count is not None and len(matches) > max_count
+        if truncated:
+            matches = matches[:max_count]
+        return GrepResult(matches=matches, truncated=truncated)
+
+    monkeypatch.setattr(ProvisionerSandboxBackend, "_grep_path", _grep_path)
+
+    result = await backend.agrep("NEEDLE", path="/", max_count=4)
+
+    assert grep_calls == [{"path": "/home/gem/user-data", "max_count": 4}, {"path": "/home/gem/skills", "max_count": 1}]
+    assert len(result.matches or []) == 4
+    assert result.truncated is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "error_marker"),
+    [("relative/path", "Invalid path"), ("/etc", "permission denied for read")],
+)
+async def test_provisioner_agrep_rejects_invalid_or_unauthorized_path(
+    monkeypatch, path: str, error_marker: str
+) -> None:
+    """验证异步 grep 在路径校验失败或越权时直接返回错误且不执行命令。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    executed: list[str] = []
+
+    def execute(command: str) -> ExecuteResponse:
+        """记录不应被调用的沙盒命令。"""
+        executed.append(command)
+        return ExecuteResponse(output="", exit_code=0)
+
+    monkeypatch.setattr(backend, "execute", execute)
+
+    result = await backend.agrep("NEEDLE", path=path)
+
+    assert result.error is not None
+    assert error_marker in result.error
+    assert executed == []
+
+
+def test_provisioner_grep_handles_wrapped_protocol_truncation(monkeypatch, tmp_path) -> None:
+    """验证回传 JSONL 被传输截断时保留完整匹配并标记 truncated。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    monkeypatch.setattr(backend, "_readable_search_paths", lambda _path: [str(tmp_path)])
+    monkeypatch.setattr(backend, "_filter_readable_matches", lambda matches: matches)
+    raw_record = f"{tmp_path}/a.md\0" + "2:NEEDLE"
+    wrapped_line = json.dumps({"line": base64.b64encode(raw_record.encode()).decode("ascii")})
+    truncated_output = wrapped_line + '\n{"exit_c'
+    monkeypatch.setattr(
+        backend,
+        "execute",
+        lambda _command: ExecuteResponse(output=truncated_output, exit_code=0, truncated=True),
+    )
+
+    result = backend.grep("NEEDLE", path=str(tmp_path))
+
+    assert result.error is None
+    assert result.truncated is True
+    assert result.matches == [{"path": f"{tmp_path}/a.md", "line": 2, "text": "NEEDLE"}]
+
+
+@pytest.mark.parametrize("marker_in_middle", [False, True])
+def test_provisioner_grep_handles_sandbox_truncation_marker(
+    monkeypatch, tmp_path, marker_in_middle: bool
+) -> None:
+    """验证即使服务端截断标记位于末尾或中间，也保留标记前完整匹配并标记 truncated。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    monkeypatch.setattr(backend, "_readable_search_paths", lambda _path: [str(tmp_path)])
+    monkeypatch.setattr(backend, "_filter_readable_matches", lambda matches: matches)
+    raw_record = f"{tmp_path}/a.md\0" + "2:NEEDLE"
+    wrapped_line = json.dumps({"line": base64.b64encode(raw_record.encode()).decode("ascii")})
+    marker = "[... Observation truncated due to length ...]"
+    if marker_in_middle:
+        output = f"{wrapped_line}\n{marker}\n{wrapped_line}"
+    else:
+        output = f"{wrapped_line}\n{marker}"
+    monkeypatch.setattr(
+        backend,
+        "execute",
+        lambda _command: ExecuteResponse(output=output, exit_code=0, truncated=False),
+    )
+
+    result = backend.grep("NEEDLE", path=str(tmp_path))
+
+    assert result.error is None
+    assert result.truncated is True
+    assert result.matches == [{"path": f"{tmp_path}/a.md", "line": 2, "text": "NEEDLE"}]
+
+
+def test_provisioner_grep_reports_wrapped_protocol_error(monkeypatch, tmp_path) -> None:
+    """验证包装协议的非零退出码、外层失败与非法响应都转换为稳定错误结果。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    monkeypatch.setattr(backend, "_readable_search_paths", lambda _path: [str(tmp_path)])
+    monkeypatch.setattr(backend, "_filter_readable_matches", lambda matches: matches)
+    monkeypatch.setattr(
+        backend,
+        "execute",
+        lambda _command: ExecuteResponse(output='{"exit_code": 2}', exit_code=0),
+    )
+
+    failed = backend.grep("NEEDLE", path=str(tmp_path))
+    assert failed.error == f"Path '{tmp_path}': exit code 2"
+
+    monkeypatch.setattr(
+        backend,
+        "execute",
+        lambda _command: ExecuteResponse(output="", exit_code=1, truncated=False),
+    )
+    outer_failed = backend.grep("NEEDLE", path=str(tmp_path))
+    assert outer_failed.error == f"Path '{tmp_path}': exit code 1"
+
+    raw_record = f"{tmp_path}/a.md\0" + "2:NEEDLE"
+    wrapped_line = json.dumps({"line": base64.b64encode(raw_record.encode()).decode("ascii")})
+    monkeypatch.setattr(
+        backend,
+        "execute",
+        lambda _command: ExecuteResponse(output=wrapped_line, exit_code=1, truncated=True),
+    )
+    truncated_failed = backend.grep("NEEDLE", path=str(tmp_path))
+    assert truncated_failed.error is not None
+    assert truncated_failed.matches is None
+
+    monkeypatch.setattr(
+        backend,
+        "execute",
+        lambda _command: ExecuteResponse(output="not-json", exit_code=0),
+    )
+    malformed = backend.grep("NEEDLE", path=str(tmp_path))
+    assert malformed.error == f"Path '{tmp_path}': not-json"
+
+
+def test_provisioner_grep_propagates_wrapper_nonzero_exit(monkeypatch, tmp_path) -> None:
+    """验证内部 Python 扫描失败时包装脚本以非零状态退出并返回错误。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    _install_local_grep_execute(monkeypatch, backend, tmp_path)
+
+    result = backend.grep("NEEDLE", path=str(tmp_path), glob="../*.md")
+
+    assert result.error == f"Path '{tmp_path}': exit code 2"
+
+
+def test_provisioner_grep_filters_protocol_matches_by_readable_path(monkeypatch, tmp_path) -> None:
+    """验证协议解析后的匹配仍经过真实可读路径过滤。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    monkeypatch.setattr(backend, "_readable_search_paths", lambda _path: [str(tmp_path)])
+    records = [
+        "/home/gem/user-data/allowed.md\0" + "1:NEEDLE",
+        "/etc/passwd\0" + "1:NEEDLE",
+    ]
+    output = "\n".join(
+        json.dumps({"line": base64.b64encode(record.encode()).decode("ascii")}) for record in records
+    )
+    monkeypatch.setattr(
+        backend,
+        "execute",
+        lambda _command: ExecuteResponse(output=output, exit_code=0, truncated=False),
+    )
+
+    result = backend.grep("NEEDLE", path=str(tmp_path))
+
+    assert result.error is None
+    assert result.matches == [{"path": "/home/gem/user-data/allowed.md", "line": 1, "text": "NEEDLE"}]
+
+
+def test_provisioner_grep_supports_slash_glob(monkeypatch, tmp_path) -> None:
+    """验证含路径分隔符的 glob 使用本地 Python 扫描并返回匹配行。"""
+    monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
+    direct_file = tmp_path / "sub" / "a.md"
+    direct_file.parent.mkdir(parents=True)
+    nested_file = tmp_path / "sub" / "deep" / "b.md"
+    nested_file.parent.mkdir(parents=True)
+    ignored_file = tmp_path / "top.md"
+    direct_file.write_text("NEEDLE direct\n", encoding="utf-8")
+    nested_file.write_text("NEEDLE nested\n", encoding="utf-8")
+    ignored_file.write_text("NEEDLE ignored\n", encoding="utf-8")
+    _install_local_grep_execute(monkeypatch, backend, tmp_path)
+
+    result = backend.grep("NEEDLE", path=str(tmp_path), glob="sub/**/*.md")
+
+    assert result.error is None
+    assert sorted(result.matches or [], key=lambda item: item["path"]) == [
+        {"path": str(direct_file), "line": 1, "text": "NEEDLE direct"},
+        {"path": str(nested_file), "line": 1, "text": "NEEDLE nested"},
+    ]
 
 
 def test_provisioner_download_files_distinguishes_invalid_path_from_read_failure(monkeypatch) -> None:
@@ -1566,7 +1821,7 @@ def test_provisioner_execute_returns_error_response_on_client_failure(monkeypatc
 
 
 def test_provisioner_execute_applies_timeout_to_command_and_http_request(monkeypatch) -> None:
-    """验证 execute 的 timeout 同时应用于命令、硬超时和 HTTP 请求选项。"""
+    """验证 execute 关闭服务端截断，并同时应用 timeout、硬超时和 HTTP 请求选项。"""
     monkeypatch.setattr("copiaclaw.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
     backend = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1")
     calls: list[dict] = []
@@ -1585,6 +1840,7 @@ def test_provisioner_execute_applies_timeout_to_command_and_http_request(monkeyp
     assert calls == [
         {
             "command": "echo hi",
+            "truncate": False,
             "timeout": 300,
             "hard_timeout": 300,
             "request_options": {"timeout_in_seconds": 300},
