@@ -137,10 +137,7 @@ def _wrap_grep_command(command: str) -> str:
     """将 grep 命令包装为 JSONL/base64 回传协议，避免沙盒传输剥离 NUL 分隔符。"""
     encoded_command = base64.b64encode(command.encode("utf-8")).decode("ascii")
     encoded_script = base64.b64encode(_GREP_TRANSPORT_SCRIPT.encode("utf-8")).decode("ascii")
-    return (
-        f"python3 -c \"import base64;exec(base64.b64decode('{encoded_script}'))\" "
-        f"{shlex.quote(encoded_command)}"
-    )
+    return f"python3 -c \"import base64;exec(base64.b64decode('{encoded_script}'))\" {shlex.quote(encoded_command)}"
 
 
 def _parse_wrapped_grep_response(response: ExecuteResponse, path: str, max_count: int | None) -> GrepResult:
