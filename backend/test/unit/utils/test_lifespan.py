@@ -2,12 +2,85 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
 
 from server.utils import lifespan as lifespan_module
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.unit]
+
+
+async def test_required_startup_component_retries_until_dependency_ready(monkeypatch) -> None:
+    """知识库等慢启动依赖短暂失败时，在重试窗口内恢复后应启动成功。"""
+    app = FastAPI()
+    app.state.startup_components = {}
+    clock = [0.0]
+    attempts = []
+
+    async def fake_sleep(seconds: float) -> None:
+        """推进假时钟而不实际等待。"""
+        clock[0] += seconds
+
+    async def flaky() -> None:
+        """前两次模拟后端未就绪，第三次成功。"""
+        attempts.append("attempt")
+        if len(attempts) < 3:
+            raise RuntimeError("milvus not ready")
+
+    monkeypatch.setattr(lifespan_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(lifespan_module, "asyncio", SimpleNamespace(sleep=fake_sleep))
+
+    await lifespan_module._initialize_startup_component(
+        app,
+        name="knowledge_base",
+        required=True,
+        operation=flaky,
+        retry_timeout_seconds=10,
+    )
+
+    assert len(attempts) == 3
+    assert clock[0] == 4.0
+    assert app.state.startup_components == {"knowledge_base": {"status": "ok", "required": True}}
+
+
+async def test_required_startup_component_retry_timeout_keeps_failure_contract(monkeypatch) -> None:
+    """重试窗口耗尽后仍需记录结构化失败并阻止 API 启动，不泄漏原始异常消息。"""
+    app = FastAPI()
+    app.state.startup_components = {}
+    clock = [0.0]
+    attempts = []
+
+    async def fake_sleep(seconds: float) -> None:
+        """推进假时钟而不实际等待。"""
+        clock[0] += seconds
+
+    async def always_fail() -> None:
+        """模拟依赖持续不可用且异常携带敏感信息。"""
+        attempts.append("attempt")
+        raise ConnectionError("milvus-secret-must-not-leak")
+
+    monkeypatch.setattr(lifespan_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(lifespan_module, "asyncio", SimpleNamespace(sleep=fake_sleep))
+
+    with pytest.raises(
+        lifespan_module.RequiredStartupComponentError,
+        match="component=knowledge_base, type=ConnectionError",
+    ) as exc_info:
+        await lifespan_module._initialize_startup_component(
+            app,
+            name="knowledge_base",
+            required=True,
+            operation=always_fail,
+            retry_timeout_seconds=5,
+        )
+
+    assert len(attempts) == 4
+    assert app.state.startup_components == {
+        "knowledge_base": {"status": "error", "required": True, "code": "ConnectionError"}
+    }
+    assert "secret" not in str(exc_info.value)
 
 
 async def test_optional_startup_component_failure_is_structured_without_raw_message() -> None:

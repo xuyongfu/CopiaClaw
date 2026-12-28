@@ -3,7 +3,9 @@
 启动时校验数据库 Schema 兼容性（不执行迁移）、初始化业务配置与内置资源，
 必选组件失败会阻止进程接流量；关闭阶段对已取得资源进行尽力清理。
 """
+import asyncio
 import inspect
+import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 
@@ -28,31 +30,48 @@ class RequiredStartupComponentError(RuntimeError):
         super().__init__(f"Required startup component failed: component={component}, type={code}")
 
 
+_STARTUP_RETRY_INTERVAL_SECONDS = 2.0
+_KNOWLEDGE_BASE_STARTUP_RETRY_SECONDS = 180.0
+
+
 async def _initialize_startup_component(
     app: FastAPI,
     *,
     name: str,
     required: bool,
     operation: Callable[[], object],
+    retry_timeout_seconds: float = 0.0,
 ) -> None:
-    """执行启动组件并保存非敏感、可供 readiness 使用的能力状态。"""
+    """执行启动组件并保存非敏感、可供 readiness 使用的能力状态。
 
-    try:
-        result = operation()
-        if inspect.isawaitable(result):
-            await result
-    except Exception as exc:
-        code = type(exc).__name__
-        app.state.startup_components[name] = {
-            "status": "error",
-            "required": required,
-            "code": code,
-        }
-        logger.error(f"Startup component failed: component={name}, required={required}, type={code}")
-        if required:
-            raise RequiredStartupComponentError(name, code) from None
-    else:
-        app.state.startup_components[name] = {"status": "ok", "required": required}
+    `retry_timeout_seconds` 仅用于慢启动依赖的有限重试窗口；超时后仍按原有规则记录失败。
+    """
+    deadline = time.monotonic() + max(0.0, retry_timeout_seconds)
+    while True:
+        try:
+            result = operation()
+            if inspect.isawaitable(result):
+                await result
+        except Exception as exc:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                logger.warning(
+                    f"Startup component not ready, retrying: component={name}, type={type(exc).__name__}"
+                )
+                await asyncio.sleep(min(_STARTUP_RETRY_INTERVAL_SECONDS, remaining))
+                continue
+            code = type(exc).__name__
+            app.state.startup_components[name] = {
+                "status": "error",
+                "required": required,
+                "code": code,
+            }
+            logger.error(f"Startup component failed: component={name}, required={required}, type={code}")
+            if required:
+                raise RequiredStartupComponentError(name, code) from None
+        else:
+            app.state.startup_components[name] = {"status": "ok", "required": required}
+        return
 
 
 async def _startup(app: FastAPI) -> None:
@@ -164,6 +183,7 @@ async def _startup(app: FastAPI) -> None:
         name="knowledge_base",
         required=True,
         operation=knowledge_base.initialize,
+        retry_timeout_seconds=_KNOWLEDGE_BASE_STARTUP_RETRY_SECONDS,
     )
 
     # 预热 Redis（run 队列）
