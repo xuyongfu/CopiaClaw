@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import AsyncGenerator
 from typing import Annotated, Any, TypedDict
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.graph import START, StateGraph
@@ -42,6 +44,18 @@ class _Context:
         """将传入键值逐项写入实例属性，模拟上下文配置应用。"""
         for key, value in values.items():
             setattr(self, key, value)
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def isolated_pg_manager() -> AsyncGenerator[None, None]:
+    """为当前事件循环重建并关闭全局 PG 管理器，避免连接池任务跨 loop 泄漏。"""
+    if pg_manager._initialized:
+        await pg_manager.close()
+    pg_manager.initialize()
+    try:
+        yield
+    finally:
+        await pg_manager.close()
 
 
 async def test_compress_thread_persists_canonical_checkpoint_through_http(

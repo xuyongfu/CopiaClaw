@@ -46,11 +46,14 @@ def ensure_live_api_schema():
         return
 
     async def verify_schema_version() -> None:
-        """初始化 PostgreSQL 管理器并校验当前 schema 版本。"""
+        """校验当前 schema 版本，并关闭连接池避免 anyio 事件循环残留后台任务。"""
         from copiaclaw.storage.postgres.manager import pg_manager
 
         pg_manager.initialize()
-        await pg_manager.require_current_schema()
+        try:
+            await pg_manager.require_current_schema()
+        finally:
+            await pg_manager.close()
 
     anyio.run(verify_schema_version)
 
