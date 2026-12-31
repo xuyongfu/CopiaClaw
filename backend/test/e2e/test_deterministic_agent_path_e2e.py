@@ -14,6 +14,7 @@ import httpx
 import pytest
 from e2e_helpers import cancel_run, consume_events, delete_agent, postgres_dsn, wait_for_run
 from copiaclaw.agents.backends.sandbox import ProvisionerSandboxBackend, get_sandbox_provider
+from copiaclaw.agents.context import DEFAULT_TOOL_RESULT_EVICTION_K_TOKENS
 from copiaclaw.config import get_skill_projection_dir
 from copiaclaw.workspace.paths import user_workspace_dir, workspace_uid_dirname
 
@@ -929,7 +930,7 @@ async def test_resume_with_offloaded_tool_result_publishes_stream_owned_audit(
             await conn.close()
         assert audit
         assert audit["execution_status"] == "completed"
-        assert len(audit["content"]) > 3 * 1024 * 4
+        assert len(audit["content"]) > DEFAULT_TOOL_RESULT_EVICTION_K_TOKENS * 1024 * 4
         raw_metadata = audit["extra_metadata"]
         metadata = json.loads(raw_metadata) if isinstance(raw_metadata, str) else raw_metadata
         assert metadata["tool_name"] == "execute"

@@ -21,6 +21,7 @@ BLOCK_BEFORE_RESPONSE_MARKER = "DETERMINISTIC_BLOCK_BEFORE_RESPONSE"
 TOOL_ERROR_MARKER = "DETERMINISTIC_TOOL_ERROR"
 LARGE_TOOL_RESULT_MARKER = "DETERMINISTIC_LARGE_TOOL_RESULT"
 LARGE_TOOL_CALL_ID = "call-large-tool-result"
+LARGE_TOOL_RESULT_LINES = 10_000  # 约 48KB 输出，超过默认 8K token 驱逐阈值（4 chars/token）
 BLOCKING_REQUEST_TOKENS: set[str] = set()
 BLOCKING_REQUEST_TOKENS_LOCK = Lock()
 
@@ -126,7 +127,7 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
         description = next(message["content"] for message in reversed(messages) if message.get("role") == "user")
         tool_arguments = json.dumps({"subagent_slug": slug, "description": description})
     elif large_result:
-        tool_arguments = json.dumps({"command": "yes X | head -c 13000"})
+        tool_arguments = json.dumps({"command": f"seq 1 {LARGE_TOOL_RESULT_LINES}"})
     elif TOOL_ERROR_MARKER in serialized_messages:
         tool_arguments = "{}"
     else:
